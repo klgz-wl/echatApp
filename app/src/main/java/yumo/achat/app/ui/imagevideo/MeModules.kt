@@ -32,16 +32,16 @@ import yumo.achat.app.ui.theme.AchatPink
 import yumo.achat.core.backend.WalletTransaction
 import java.util.Locale
 
-internal enum class MeMenuEntry { Creations, WatchHistory, Feedback, DiamondHistory, Privacy, Terms, Version }
-internal fun meMenuEntries() = MeMenuEntry.entries.toList()
+internal enum class MeMenuEntry { Creations, WatchHistory, Feedback, DiamondHistory, Privacy, Terms, Version, LiveHistory }
+internal fun meMenuEntries() = listOf(MeMenuEntry.Creations, MeMenuEntry.WatchHistory, MeMenuEntry.LiveHistory, MeMenuEntry.Feedback, MeMenuEntry.DiamondHistory, MeMenuEntry.Privacy, MeMenuEntry.Terms, MeMenuEntry.Version)
 
 @Composable
 internal fun MeMenuRow(entry: MeMenuEntry, onClick: () -> Unit) {
     val index = entry.ordinal
     val tint = listOf(AchatCyan, AchatPink, Color(0xFF8523DD))[index % 3]
-    val label = listOf(R.string.me_creations, R.string.me_watch_history, R.string.feedback,
+    val label = if(entry==MeMenuEntry.LiveHistory) R.string.live_history_title else listOf(R.string.me_creations, R.string.me_watch_history, R.string.feedback,
         R.string.me_diamond_history, R.string.me_privacy, R.string.me_terms, R.string.me_version)[index]
-    val icon = listOf(R.drawable.ic_me_creations, R.drawable.ic_me_watch, R.drawable.ic_me_feedback,
+    val icon = if(entry==MeMenuEntry.LiveHistory) R.drawable.ic_me_watch else listOf(R.drawable.ic_me_creations, R.drawable.ic_me_watch, R.drawable.ic_me_feedback,
         R.drawable.ic_me_diamond, R.drawable.ic_me_privacy, R.drawable.ic_me_terms, R.drawable.ic_me_version)[index]
     val shape = RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp)
     Row(Modifier.fillMaxWidth().heightIn(min = 80.dp).clip(shape)

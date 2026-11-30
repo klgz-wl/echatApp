@@ -10,6 +10,16 @@ import org.junit.Test
 
 class AchatBackendClientProfileTest {
     @Test
+    fun `profile eligibility requires actual JSON Boolean`() {
+        val base = JSONObject().put("data", JSONObject().put("id", "u").put("is_new", "true"))
+        assertEquals(null, AchatBackendParsers.parseUserProfile(base.toString()).isNew)
+        base.getJSONObject("data").put("is_new", true)
+        assertEquals(true, AchatBackendParsers.parseUserProfile(base.toString()).isNew)
+        base.getJSONObject("data").put("is_new", 1)
+        assertEquals(null, AchatBackendParsers.parseUserProfile(base.toString()).isNew)
+    }
+
+    @Test
     fun `profile update uses authenticated PUT with partial body`() = withServer(
         path = "/api/v1/user/profile",
         response = profileResponse("Nova Quinn", "https://cdn.example/old.webp"),

@@ -48,9 +48,9 @@ data class CoinTransaction(val id: String, val type: String, val amount: Long,
 interface WalletApi {
     @GET("products") suspend fun products(@Query("product_type") type: String,
         @Query("platform") platform: String, @Query("location") location: String): ApiResponse<ProductsResponse>
-    @GET("user/currencies") suspend fun currencies(): ApiResponse<CurrencyResponse>
+    @GET("user/currencies") suspend fun currencies(@Tag session: Session): ApiResponse<CurrencyResponse>
     @GET("wallet/transactions") suspend fun transactions(@Query("page") page: Int,
-        @Query("page_size") pageSize: Int): ApiResponse<TransactionsResponse>
+        @Query("page_size") pageSize: Int, @Tag session: Session): ApiResponse<TransactionsResponse>
     @POST("orders") suspend fun createOrder(@Body body: CreateOrderRequest, @Tag session: Session): ApiResponse<CreatedOrder>
 }
 

@@ -37,17 +37,21 @@ class BillingRepository @Inject constructor(private val manager: BillingManager,
     suspend fun queryProducts(ids: List<String>): BillingResult<List<BillingProduct>> =
         if (ids.isEmpty()) BillingResult.success(emptyList()) else manager.queryProducts(ids, BillingProductType.IN_APP)
     suspend fun purchase(activity: Activity, productId: String, ownerUserId: String, businessOrderId: String,
-        obfuscatedAccountId: String, obfuscatedProfileId: String, priceAmountMicros: Long?, currency: String?): BillingResult<BillingPurchase> {
+        obfuscatedAccountId: String, obfuscatedProfileId: String, priceAmountMicros: Long?, currency: String?,
+        onLaunchAccepted:()->Unit = {}): BillingResult<BillingPurchase> {
         val request = withContext(Dispatchers.Main.immediate) {
             manager.launchPurchaseFlow(activity, productId, BillingProductType.IN_APP,
                 userId = obfuscatedAccountId, orderId = obfuscatedProfileId,
                 ownerUserId = ownerUserId, businessOrderId = businessOrderId,
-                priceAmountMicros = priceAmountMicros, priceCurrencyCode = currency)
+                priceAmountMicros = priceAmountMicros, priceCurrencyCode = currency,onLaunchAccepted=onLaunchAccepted)
         }
         // 与参考实现一致：取消页面观察不会把 Play 全局回调交给下一笔订单。
         return withContext(NonCancellable) { manager.waitForPurchaseResult(request) }
     }
-    suspend fun consume(token: String): BillingResult<Unit> = fulfillment.fulfill(token) { manager.consumePurchase(token) }
+    suspend fun consume(token: String, owner: yumo.achat.core.auth.Session? = sessions.current): BillingResult<Unit> =
+        fulfillment.fulfill(token, onFirstSuccess = {
+            if (!config.backendOwnedFulfillment && owner != null) wallet.scheduleSync(owner)
+        }) { manager.consumePurchase(token) }
     private suspend fun reconcile(): BillingResult<Unit> {
         val result = manager.queryPurchases(BillingProductType.IN_APP)
         if (result.isError) return BillingResult.error(result.responseCode)
@@ -65,17 +69,15 @@ class BillingRepository @Inject constructor(private val manager: BillingManager,
             }
             return
         }
-        val result = consume(purchase.purchaseToken)
+        val originalSession = sessions.current?.takeIf { it.userId == owner }
+        val result = consume(purchase.purchaseToken, originalSession)
         if (!result.isSuccess || owner == null || sessions.current?.userId != owner) return
         (tracked.businessOrderId ?: tracked.orderId)?.let { orderId ->
             events.reportRecoveredPurchase(tracked, owner, orderId)
         }
-        try {
-            wallet.refreshBalance()
-            wallet.loadRecords(refresh = true)
+        if (originalSession != null && sessions.current?.epoch == originalSession.epoch) {
             (tracked.businessOrderId ?: tracked.orderId)?.let { mutableRecovered.emit(it) }
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { /* 消费结果不因余额刷新失败而重复执行；下次前台继续读取真实余额。 */ }
+        }
     }
 }
 

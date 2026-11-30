@@ -34,11 +34,45 @@ class AchatRepository(
     configuration: AchatBackendConfiguration = AchatBackendConfiguration.Default,
     attribution: BackendAttribution = NoOpBackendAttribution(configuration),
     onLoginResult: (Boolean, String?, String?) -> Unit = { _, _, _ -> },
-) : StorePaymentGateway, ProfileEditingGateway, ShortDramaPlaybackGateway, ShortDramaDiscoveryGateway {
+) : StorePaymentGateway, ProfileEditingGateway, ShortDramaPlaybackGateway, ShortDramaDiscoveryGateway, yumo.achat.core.live.LiveGateway, yumo.achat.core.live.LiveNotificationGateway {
     private val appContext = context.applicationContext
     private val client = AchatBackendClient(configuration)
+    private val liveAttribution = attribution
     private val sessionManager = AchatSessionManager.application(context, configuration, attribution, onLoginResult)
     val sessionInvalidated: kotlinx.coroutines.flow.StateFlow<Boolean> = sessionManager.sessionInvalidated
+
+    override fun notificationSignals(streamUrl: String): kotlinx.coroutines.flow.Flow<Unit> = kotlinx.coroutines.flow.callbackFlow {
+        val owner = sessionManager.session() ?: throw SignedOutException()
+        val backoff = java.util.concurrent.atomic.AtomicLong(1000L)
+        while (!isClosedForSend) {
+            val current = sessionManager.session()
+            if (current?.userId != owner.userId || current.epoch != owner.epoch) throw CancellationException("Live owner changed")
+            try {
+                sessionManager.authenticatedCancellable { token ->
+                    val authenticatedOwner = sessionManager.session()
+                    if (authenticatedOwner?.userId != owner.userId || authenticatedOwner.epoch != owner.epoch) throw CancellationException("Live owner changed")
+                    yumo.achat.core.live.LiveNotifications.listen(streamUrl, token, owner.userId, isCurrent = {
+                        val latest = sessionManager.session()
+                        latest?.userId == owner.userId && latest.epoch == owner.epoch
+                    }) {
+                        backoff.set(1000L)
+                        trySend(Unit).isSuccess
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { kotlinx.coroutines.delay(backoff.get()); backoff.updateAndGet { (it * 2).coerceAtMost(30000L) } }
+        }
+    }
+
+    override suspend fun request(method: String, path: String, body: org.json.JSONObject?): org.json.JSONObject = withContext(Dispatchers.IO) {
+        val owner = sessionManager.session() ?: throw SignedOutException()
+        val deviceId = sessionManager.currentDeviceId()
+        sessionManager.authenticatedCancellable { token ->
+            val current = sessionManager.session()
+            if (current?.userId != owner.userId || current.epoch != owner.epoch) throw CancellationException("Live owner changed")
+            client.liveRequest(token, owner.userId, deviceId, liveAttribution.currentId().takeIf { it.isNotBlank() }, method, path, body)
+        }
+    }
 
     override suspend fun shortDramas(page: Int, pageSize: Int, sort: String, tag: String): DramaPage<ShortDramaSummary> = withContext(Dispatchers.IO) {
         sessionManager.authenticated { client.shortDramas(it, page, pageSize, sort, tag) }

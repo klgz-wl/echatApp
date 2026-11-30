@@ -80,9 +80,9 @@ object AchatBackendParsers {
                             bonusValue = item.optInt("bonus_value", 0),
                             firstBuyBonusValue = item.optInt("first_buy_bonus_value", 0),
                             currency = item.optNullableString("currency") ?: "",
-                            originalPrice = item.optBigDecimal("original_price"),
+                            originalPrice = item.optNullableBigDecimal("original_price"),
                             price = item.requiredBigDecimal("price"),
-                            firstBuyPrice = item.optBigDecimal("first_buy_price"),
+                            firstBuyPrice = item.optNullableBigDecimal("first_buy_price"),
                             discountRate = item.optBigDecimal("discount_rate"),
                             firstBuyDiscount = item.optBigDecimal("first_buy_discount"),
                             icon = item.optNullableString("icon") ?: "",
@@ -156,7 +156,7 @@ object AchatBackendParsers {
             name = data.optNullableString("name"),
             avatarUrl = data.optNullableString("avatar"),
             largeAvatarUrl = data.optNullableString("avatar_large"),
-            isNew = if (data.has("is_new") && !data.isNull("is_new")) data.optBoolean("is_new") else null,
+            isNew = data.opt("is_new") as? Boolean,
         )
     }
 
@@ -377,6 +377,12 @@ object AchatBackendParsers {
         }
         return root.optJSONArray("data") ?: error(root.optString("message", "Missing response data"))
     }
+}
+
+private fun JSONObject.optNullableBigDecimal(name: String): BigDecimal? {
+    val value = opt(name)
+    if (value == null || value == JSONObject.NULL) return null
+    return value.toString().toBigDecimalOrNull()
 }
 
 private fun JSONObject.optBigDecimal(name: String): BigDecimal {

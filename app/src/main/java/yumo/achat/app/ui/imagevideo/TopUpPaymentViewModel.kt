@@ -46,6 +46,7 @@ internal sealed interface TopUpCheckoutState {
         val messageRes: Int? = null,
         val actionRes: Int? = null,
         val recoverySummary: String? = null,
+        val messageArgs: List<Any> = emptyList(),
     ) : TopUpCheckoutState
     data object Cancelled : TopUpCheckoutState
     data object UserCancelled : TopUpCheckoutState
@@ -96,8 +97,11 @@ internal class TopUpPaymentViewModel @Inject constructor(
     fun syncSession(session: AuthSession) = controller.syncSession(session)
 
     fun launchOfficial(activity: Activity, route: TopUpPurchaseState.OfficialReady) {
+        if (route.record.officialLaunchRequiresUserAction) return
         val epoch = payments.state.value.epoch ?: return
-        viewModelScope.launch { router.launchOfficial(activity, route.record.key, epoch) }
+        val valid = controller.presentationValidator(route.record.key)
+        if (!valid()) return
+        viewModelScope.launch { router.launchOfficial(activity, route.record.key, epoch, valid) }
     }
 
     suspend fun reconcileLegacyWalletTransactions(orderIds: Set<String>): Boolean {
@@ -133,10 +137,38 @@ internal class CoreTopUpPaymentController(
         private set
     var productSelectionLocked by mutableStateOf(false)
         private set
+    var operationBusy by mutableStateOf(false)
+        private set
+    private var localAdmission = false
     var checkoutVisible by mutableStateOf(false)
         private set
     var thirdPartyLaunchSerial by mutableLongStateOf(0L)
         private set
+
+    private var livePresentation by mutableStateOf<yumo.achat.core.payment.PaymentPresentationLease?>(null)
+    private var preparingPresentation: yumo.achat.core.payment.PaymentPresentationLease? = null
+    private var preparationBaselineKey: String? = null
+    private val orderPresentations = mutableMapOf<String, yumo.achat.core.payment.PaymentPresentationLease>()
+    val currentOrderKey: String? get() = coreState.record?.key
+    val currentSheetId: String? get() = currentOrderKey?.let(orderPresentations::get)?.sheetId
+    var successOrderKey by mutableStateOf<String?>(null)
+        private set
+    var successSheetId by mutableStateOf<String?>(null)
+        private set
+
+    fun bindLivePresentation(sheetId: String, isValid: () -> Boolean) {
+        livePresentation?.revoke()
+        livePresentation = yumo.achat.core.payment.PaymentPresentationLease(sheetId, isValid)
+        updateOperationBusy()
+    }
+    fun revokeLivePresentation(sheetId: String) {
+        livePresentation?.takeIf { it.sheetId == sheetId }?.revoke()
+        updateOperationBusy()
+    }
+    fun presentationValidator(key: String): () -> Boolean {
+        val lease = orderPresentations[key] ?: preparingPresentation
+        return { lease?.allowed() ?: true }
+    }
 
     private var products: Map<String, StoreProduct> = emptyMap()
     private var userInfo: StoreUserInfo? = null
@@ -147,9 +179,28 @@ internal class CoreTopUpPaymentController(
     private val browserReturn = BrowserReturnController()
 
     init {
+        scope.launch { router.busy.collect { updateOperationBusy() } }
+        scope.launch { sessions.state.collect {
+            coreState = ownedTopUpPaymentState(payments.state.value, it)
+            purchaseState = purchases.state.value.takeIf { purchase -> it != null && purchase.epoch == it.epoch } ?: CoinPurchaseState()
+            checkoutVisible = coreState.checkoutVisible
+            productSelectionLocked = locksTopUpProductSelection(coreState, purchaseState, it?.userId)
+            state = coreState.toTopUpPurchaseState()
+            checkoutState = coreState.toTopUpCheckoutState(purchaseState)
+            updateOperationBusy()
+        } }
         scope.launch {
-            payments.state.collect { next ->
+            payments.state.collect { raw ->
+                val next = ownedTopUpPaymentState(raw, sessions.current)
+                purchaseState = purchases.state.value.takeIf { sessions.current != null && it.epoch == sessions.current?.epoch } ?: CoinPurchaseState()
                 if (requestsThirdPartyLaunch(coreState, next)) thirdPartyLaunchSerial += 1
+                val nextKey = next.record?.key
+                preparingPresentation?.let { lease ->
+                    if (nextKey != null && nextKey != preparationBaselineKey && !orderPresentations.containsKey(nextKey)) {
+                        orderPresentations[nextKey] = lease
+                        preparingPresentation = null
+                    }
+                }
                 val previousKey = coreState.record?.key
                 coreState = next
                 checkoutVisible = next.checkoutVisible
@@ -163,8 +214,11 @@ internal class CoreTopUpPaymentController(
                 }
                 state = next.toTopUpPurchaseState()
                 checkoutState = next.toTopUpCheckoutState(purchaseState)
+                updateOperationBusy()
                 val successKey = next.record?.takeIf { it.stage == PaymentStage.SUCCESS }?.key
                 if (successKey != null && successKey != lastSuccessKey) {
+                    successOrderKey = successKey
+                    successSheetId = orderPresentations[successKey]?.takeIf { it.allowed() }?.sheetId
                     lastSuccessKey = successKey
                     successSerial += 1
                     payments.shown(successKey)
@@ -177,15 +231,26 @@ internal class CoreTopUpPaymentController(
         }
         scope.launch {
             purchases.state.collect { next ->
-                purchaseState = next
+                purchaseState = if(sessions.current != null && next.epoch == sessions.current?.epoch) next else CoinPurchaseState()
                 fulfilledBillingPurchaseEpoch(coreState, next)?.let { epoch ->
                     purchases.backendFulfilled(epoch)
                     purchaseState = purchases.state.value
                 }
                 productSelectionLocked = locksTopUpProductSelection(coreState, purchaseState, sessions.current?.userId)
                 checkoutState = coreState.toTopUpCheckoutState(purchaseState)
+                updateOperationBusy()
             }
         }
+    }
+
+    val canResumeOfficialReady: Boolean
+        get() = canExplicitlyResumeOfficial(coreState,sessions.current,selectedProductId,livePresentation?.allowed()==true)
+
+    private fun updateOperationBusy() {
+        val record = coreState.record
+        operationBusy = topUpOperationBusy(router.busy.value, localAdmission, payments.state.value,
+            purchases.state.value, sessions.current,
+            record?.let { presentationValidator(it.key)() } ?: false)
     }
 
     fun syncSession(session: AuthSession) {
@@ -200,31 +265,81 @@ internal class CoreTopUpPaymentController(
     }
 
     fun retainAvailableProducts(products: List<StoreProduct>, userInfo: StoreUserInfo? = null) {
-        this.products = products.associateBy(StoreProduct::id)
+        val availableProducts = products.filter { it.canDisplayForPurchase(userInfo) }
+        this.products = availableProducts.associateBy(StoreProduct::id)
         this.userInfo = userInfo
-        val activeProduct = coreState.record?.takeIf {
-            it.unresolved && !allowsUnconfirmedTopUpSelection(coreState)
-        }?.productId
-        selectedProductId = activeProduct ?: selectedProductId?.takeIf(this.products::containsKey) ?: products.firstOrNull()?.id
+        val owned = ownedTopUpPaymentState(coreState, sessions.current)
+        val activeProduct = owned.record?.takeIf {
+            it.unresolved && !allowsUnconfirmedTopUpSelection(owned)
+        }?.productId?.takeIf(this.products::containsKey)
+        selectedProductId = activeProduct ?: selectedProductId?.takeIf(this.products::containsKey) ?: availableProducts.firstOrNull()?.id
     }
 
     fun selectProduct(productId: String?) {
-        if (productSelectionLocked) return
+        if (productSelectionLocked || operationBusy) return
         selectedProductId = productId?.takeIf(products::containsKey)
     }
 
     fun prepare(activity: Activity, entrySource: String = "main") {
+        updateOperationBusy()
+        if (operationBusy || localAdmission) return
+        val lease = livePresentation
+        val product = selectedProductId?.let(products::get)
+        val expectedEpoch = sessions.current?.epoch ?: return
+        // Reserve before launching: two taps in one main-loop turn cannot enqueue two purchases.
+        localAdmission = true
+        updateOperationBusy()
         scope.launch {
-            sessions.synchronize()
-            val record = coreState.record
-            if (record != null && corePaymentPresentation(coreState).canRetry) {
-                payments.retry(record.key)
-                return@launch
+            try {
+                sessions.synchronize()
+                val current = sessions.current?.takeIf { it.epoch == expectedEpoch } ?: return@launch
+                val owned = ownedTopUpPaymentState(coreState, current)
+                val record = owned.record
+                if (record != null && canExplicitlyResumeOfficial(owned,current,selectedProductId,lease?.allowed()==true)) {
+                    val capturedLease=requireNotNull(lease)
+                    orderPresentations[record.key]=capturedLease
+                    router.resumeOfficialPaymentAwait(activity,record.key,current.epoch) { capturedLease.allowed() }
+                    return@launch
+                }
+                val readOnly = record?.let {
+                    !it.locallyReleased && !it.orderId.isNullOrBlank() && (lease?.allowed()!=true || it.stage==PaymentStage.OFFICIAL_READY ||
+                        topUpRetryIsReadOnly(it,purchaseState,current.epoch,presentationValidator(it.key)()))
+                } ?: false
+                if (record != null && (corePaymentPresentation(owned).canRetry || readOnly)) {
+                    if (!readOnly && lease?.allowed()!=true) return@launch
+                    router.retryPaymentAwait(record.key, readOnly = readOnly)
+                    return@launch
+                }
+                val purchase = purchaseState.takeIf { it.epoch == current.epoch } ?: CoinPurchaseState()
+                if (blocksTopUpPurchase(purchase, owned, current.userId)) return@launch
+                if (!corePaymentPresentation(owned).canStartPurchase) return@launch
+                val selectedProduct = product ?: return@launch
+                if (lease?.allowed()!=true) return@launch
+                preparingPresentation = lease
+                preparationBaselineKey = owned.record?.key
+                router.buy(activity, selectedProduct.toCoinProductForPurchase(userInfo), entrySource) { lease?.allowed() ?: true }
+            } finally {
+                localAdmission = false
+                updateOperationBusy()
             }
-            if (blocksTopUpPurchase(purchaseState, coreState, sessions.current?.userId)) return@launch
-            if (!corePaymentPresentation(coreState).canStartPurchase) return@launch
-            val product = selectedProductId?.let(products::get) ?: return@launch
-            router.buy(activity, product.toCoinProduct(userInfo), entrySource)
+        }
+    }
+
+    private fun retryOwned(key: String) {
+        updateOperationBusy()
+        if (localAdmission || operationBusy) return
+        val epoch = sessions.current?.epoch ?: return
+        val record=ownedTopUpPaymentState(coreState,sessions.current).record?.takeIf{it.key==key} ?: return
+        val readOnly=topUpRetryIsReadOnly(record,purchaseState,epoch,presentationValidator(key)())
+        localAdmission = true
+        updateOperationBusy()
+        scope.launch {
+            try {
+                if (sessions.current?.epoch == epoch && (readOnly || presentationValidator(key)())) router.retryPaymentAwait(key,readOnly=readOnly)
+            } finally {
+                localAdmission = false
+                updateOperationBusy()
+            }
         }
     }
 
@@ -232,6 +347,7 @@ internal class CoreTopUpPaymentController(
         val epoch = coreState.epoch ?: return null
         if (sessions.current?.epoch != epoch || !checkoutVisible) return null
         val route = state as? TopUpPurchaseState.ThirdPartyReady ?: return null
+        if (!presentationValidator(route.record.key)()) return null
         if (!thirdPartyLaunchGate.claim(epoch, route.record.key, thirdPartyLaunchSerial)) return null
         if (route.openMode == "external_browser") browserReturn.launched(epoch, route.record.key)
         return route
@@ -263,7 +379,7 @@ internal class CoreTopUpPaymentController(
         )
     fun closeThirdParty(route: TopUpPurchaseState.ThirdPartyReady) = payments.close(route.record.key)
     fun refreshPayment(route: TopUpPurchaseState.ThirdPartyReady) = payments.poll(route.record.key)
-    fun retryPayment(route: TopUpPurchaseState.ThirdPartyReady) = payments.retry(route.record.key)
+    fun retryPayment(route: TopUpPurchaseState.ThirdPartyReady) = retryOwned(route.record.key)
     fun expireThirdParty(route: TopUpPurchaseState.ThirdPartyReady) = payments.expireCheckout(route.record.key)
     fun onCheckoutLaunchError(message: String) {
         browserReturn.clear()
@@ -306,26 +422,6 @@ internal class CoreTopUpPaymentController(
     }
 }
 
-private fun StoreProduct.toCoinProduct(userInfo: StoreUserInfo?): CoinProduct {
-    val firstBuyEligible = userInfo?.hasMadeFirstPurchase == false && isFirstBuyPromotion
-    return CoinProduct(
-        id = id,
-        type = type,
-        name = name,
-        price = price.toDouble(),
-        currency = currency,
-        coins = value.toLong(),
-        bonus = bonusValue.toLong(),
-        googleProductId = googleProductId.takeIf(String::isNotBlank),
-        subscription = isSubscription,
-        thirdPartyProductId = thirdPartyProductId.takeIf(String::isNotBlank),
-        firstBuyPrice = firstBuyPrice.takeIf { firstBuyEligible }?.toDouble(),
-        firstBuyBonus = firstBuyBonusValue.takeIf { firstBuyEligible }?.toLong(),
-        firstBuyPromotion = firstBuyEligible,
-        originalPrice = price.toDouble(),
-    )
-}
-
 private fun PaymentViewState.toTopUpPurchaseState(): TopUpPurchaseState {
     if (storageFailed) {
         return TopUpPurchaseState.Error("", "", R.string.top_up_payment_storage_unavailable)
@@ -357,13 +453,29 @@ private fun PaymentViewState.toTopUpPurchaseState(): TopUpPurchaseState {
 internal fun PaymentViewState.toTopUpCheckoutState(purchase: CoinPurchaseState): TopUpCheckoutState {
     if (recoveryLookupFailed) return TopUpCheckoutState.Failed("", recoverable = true,
         messageRes = paymentIssueMessageRes(recoveryLookupError ?: "recovery_lookup_failed"))
-    val value = record?.takeUnless { it.productType == "membership" } ?: return TopUpCheckoutState.Idle
+    val value = record?.takeUnless { it.productType == "membership" }
+    if (value == null) {
+        if (record != null) return TopUpCheckoutState.Idle
+        // Legacy has no SERVICE record. Only its current owner may present a typed preparation failure.
+        val issue = purchase.takeIf { epoch != null && it.epoch == epoch && it.status == CoinPurchaseStatus.FAILED }?.let {
+            playPreparationPresentation(it.failureStage?.name,it.failureCode,it.sdkLaunchAccepted)
+        }
+        return issue?.let { TopUpCheckoutState.Failed("",retryPreparedRoute=true,messageRes=it.messageRes,
+            actionRes=R.string.top_up_try_again,messageArgs=it.args) } ?: TopUpCheckoutState.Idle
+    }
     if (value.stage == PaymentStage.SUCCESS) return TopUpCheckoutState.Succeeded(value.orderId.orEmpty())
-    if (value.locallyReleased) return TopUpCheckoutState.UserCancelled
+    if (value.locallyReleased && value.officialUserCancelled) return TopUpCheckoutState.UserCancelled
+    if (value.stage == PaymentStage.AWAITING_FULFILLMENT) return TopUpCheckoutState.AwaitingPayment(false)
+    // SERVICE record diagnostics are authoritative; a previous same-epoch Coin failure may belong to another order.
+    val diagnostic = playPreparationPresentation(value.officialPreparationStage,value.officialPreparationCode,value.officialSdkLaunchAccepted)
+    if (diagnostic != null) return TopUpCheckoutState.Failed("", recoverable = true,
+        messageRes = diagnostic.messageRes, messageArgs = diagnostic.args,
+        actionRes = if (!value.locallyReleased && (value.officialResultUnconfirmed || value.stage in setOf(PaymentStage.OFFICIAL_LAUNCHED,PaymentStage.UNCERTAIN)))
+            R.string.top_up_check_payment_status else R.string.top_up_try_again)
+    if (value.locallyReleased) return TopUpCheckoutState.Cancelled
     if (value.recoveryRequired) return TopUpCheckoutState.Failed("", recoverable = true,
         messageRes = R.string.top_up_recovered_order,
         recoverySummary = "${value.productId}: ${value.quoteCurrency.orEmpty()} ${value.quotePrice?.toString().orEmpty()}")
-    if (value.stage == PaymentStage.AWAITING_FULFILLMENT) return TopUpCheckoutState.AwaitingPayment(false)
     if (value.error != null && value.stage != PaymentStage.TIMED_OUT &&
         corePaymentPresentation(this).canRetry
     ) {
@@ -378,7 +490,8 @@ internal fun PaymentViewState.toTopUpCheckoutState(purchase: CoinPurchaseState):
         when (purchase.status) {
             CoinPurchaseStatus.PENDING -> return TopUpCheckoutState.AwaitingPayment(true)
             CoinPurchaseStatus.AWAITING_FULFILLMENT -> return TopUpCheckoutState.AwaitingPayment(false)
-            CoinPurchaseStatus.CANCELLED -> return TopUpCheckoutState.UserCancelled
+            // Only the original SERVICE record's committed cancellation is authoritative.
+            CoinPurchaseStatus.CANCELLED -> return TopUpCheckoutState.AwaitingPayment(false)
             CoinPurchaseStatus.FAILED -> return TopUpCheckoutState.Failed("", retryPreparedRoute = true, messageRes = R.string.top_up_payment_failed)
             else -> Unit
         }

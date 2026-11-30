@@ -1,0 +1,9 @@
+<resources>
+<string name="top_up_play_connection_failed">Unable to connect to Google Play. Please retry.</string>
+<string name="top_up_play_connection_failed_code">Unable to connect to Google Play (code %1$d). Please retry.</string>
+<string name="top_up_play_product_failed">Google Play did not return a purchasable product. Please retry.</string>
+<string name="top_up_play_product_failed_code">Google Play did not return a purchasable product (response %1$d). Please retry.</string>
+<string name="top_up_play_launch_failed">Unable to open Google Play checkout. Please retry.</string>
+<string name="top_up_play_launch_failed_code">Unable to open Google Play checkout (code %1$d). Please retry.</string>
+<string name="top_up_play_prepare_incomplete">Payment preparation did not complete. Please retry.</string>
+</resources>

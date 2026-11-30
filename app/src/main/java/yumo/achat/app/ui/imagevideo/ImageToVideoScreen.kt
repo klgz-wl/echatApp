@@ -1,5 +1,8 @@
 package yumo.achat.app.ui.imagevideo
 
+import yumo.achat.app.ui.live.*
+import yumo.achat.core.live.*
+
 import android.app.Activity
 import android.annotation.SuppressLint
 import android.content.ClipData
@@ -199,7 +202,7 @@ internal data class BottomNavigationRoute(
 )
 
 internal fun routeFromBottomNavigation(navigationIndex: Int): BottomNavigationRoute {
-    require(navigationIndex in 0..5) { "Unsupported bottom navigation index: $navigationIndex" }
+    require(navigationIndex in 0..6) { "Unsupported bottom navigation index: $navigationIndex" }
     return BottomNavigationRoute(
         selectedNavigation = navigationIndex,
         destination = ImageToVideoDestination.Templates,
@@ -231,7 +234,7 @@ internal fun topUpReturnTargetForInsufficientBalance(
 )
 
 internal fun restoreTopUpReturnRoute(navigation: Int, destination: String?): BottomNavigationRoute? {
-    if (navigation !in 0..5 || destination == null) return null
+    if (navigation !in 0..6 || destination == null) return null
     val target=runCatching {ImageToVideoDestination.valueOf(destination)}.getOrNull() ?: return null
     return BottomNavigationRoute(navigation,target)
 }
@@ -260,6 +263,7 @@ internal fun bottomNavigationAnalyticsName(navigationIndex: Int): String = when 
     4 -> "short"
     5 -> "video"
     1 -> "image"
+    6 -> "live"
     2 -> "purchase"
     3 -> "profile"
     else -> "unknown"
@@ -521,11 +525,10 @@ internal fun StoreProduct.toCreditPackPresentation(
     displayIndex: Int,
     locale: Locale = Locale.getDefault(),
 ): CreditPack {
-    val firstBuyEligible = userInfo?.hasMadeFirstPurchase == false && isFirstBuyPromotion
-    val effectivePrice = firstBuyPrice.takeIf { firstBuyEligible && it > BigDecimal.ZERO } ?: price
-    val comparisonPrice = (if (firstBuyEligible) listOf(price, originalPrice).maxOrNull() else originalPrice)
-        ?.takeIf { it > BigDecimal.ZERO && it > effectivePrice }
-    val totalBonus = bonusValue + if (firstBuyEligible) firstBuyBonusValue else 0
+    val firstBuyEligible = isFirstBuyEligible(userInfo)
+    val effectivePrice = requireNotNull(effectiveCatalogPrice(userInfo)) { "Missing displayable catalog price" }
+    val comparisonPrice = originalPrice?.takeIf { it > effectivePrice }
+    val totalBonus = if (firstBuyEligible) firstBuyBonusValue else bonusValue
     val accents = listOf(AchatCyan, AchatPink, Color(0xFF7D55E9), AchatCyan, Color.White)
     return CreditPack(
         id = id,
@@ -756,15 +759,21 @@ private fun ImageToVideoHomeScreen(
     var isPlaying by rememberSaveable { mutableStateOf(true) }
     var selectedNavigation by rememberSaveable { mutableIntStateOf(0) }
     var homeHasBeenOpened by rememberSaveable { mutableStateOf(selectedNavigation == 0) }
-    val renderedNavigation=resolvedBottomNavigationIndex(selectedNavigation,shortMenuEnabled)
+    val renderedNavigation=if(selectedNavigation==6 && !authViewModel.shortMenuAccess.isB) 0 else resolvedBottomNavigationIndex(selectedNavigation,shortMenuEnabled)
     var selectedDramaId by rememberSaveable(startupSession.userId, startupSession.epoch, homeGateRevision) { mutableStateOf<String?>(null) }
     var selectedDramaEpisodeId by rememberSaveable(startupSession.userId, startupSession.epoch, homeGateRevision) { mutableStateOf<String?>(null) }
+    var showLiveHistory by remember(startupSession.userId, startupSession.epoch) { mutableStateOf(false) }
     var showDramaHistory by rememberSaveable(startupSession.userId, startupSession.epoch, homeGateRevision) { mutableStateOf(false) }
     var dramaNavigationSerial by rememberSaveable(startupSession.userId, startupSession.epoch, homeGateRevision) { mutableStateOf(0L) }
     val dramaSaveableState=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var subscriptionReturnDestination by rememberSaveable { mutableStateOf(ImageToVideoDestination.Templates) }
     val dramaViewModel: ShortDramaPlayerViewModel = viewModel()
     val homeFeedViewModel: HomeFeedViewModel = viewModel()
+    val liveViewModel: LiveFeatureViewModel = viewModel()
+    val liveMenuEnabled = authViewModel.shortMenuAccess.isB
+    var liveSheetId by remember(startupSession.userId, startupSession.epoch) { mutableStateOf<String?>(null) }
+    var liveSheetOrderKey by remember { mutableStateOf<String?>(null) }
+    var liveSheetRefresh by remember { mutableIntStateOf(0) }
     val dramaOwnerKey = "${startupSession.userId}:${startupSession.epoch}:$homeGateRevision"
     DisposableEffect(dramaOwnerKey) {
         onDispose {
@@ -1284,6 +1293,7 @@ private fun ImageToVideoHomeScreen(
 
     fun navigateFromBottomNavigation(navigationIndex: Int) {
         if(navigationIndex==4 && !shortMenuEnabled)return
+        if(navigationIndex==6 && !liveMenuEnabled)return
         if (navigationIndex == 0) homeHasBeenOpened = true
         val route = routeFromBottomNavigation(navigationIndex)
         val previousNavigation = selectedNavigation
@@ -1445,6 +1455,72 @@ private fun ImageToVideoHomeScreen(
             override suspend fun resolveDramaSubtitle(resolverUrl: String) = guardedHomeRequest { repository.resolveDramaSubtitle(resolverUrl) }
             override suspend fun unlockDramaEpisode(dramaId: String, episodeId: String, confirmedAmount: Int, idempotencyKey: String) =
                 guardedHomeRequest { repository.unlockDramaEpisode(dramaId, episodeId, confirmedAmount, idempotencyKey) }
+        }
+    }
+
+    val liveGateway = remember(startupSession.userId, startupSession.epoch) {
+        object : LiveGateway {
+            override suspend fun request(method: String, path: String, body: org.json.JSONObject?): org.json.JSONObject {
+                if (!ownsTaskSession()) throw CancellationException("Live account changed")
+                val response = repository.request(method, path, body)
+                if (!ownsTaskSession()) throw CancellationException("Live account changed")
+                return response
+            }
+        }
+    }
+    DisposableEffect(startupSession.userId, startupSession.epoch) {
+        liveViewModel.bind("${startupSession.userId}:${startupSession.epoch}", startupSession.userId, liveGateway, repository)
+        onDispose {
+            liveSheetId?.let(topUpPaymentController::revokeLivePresentation)
+            if ((localContext as? Activity)?.isChangingConfigurations != true) liveViewModel.release()
+        }
+    }
+    DisposableEffect(menuLifecycle,liveViewModel) {
+        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_RESUME)liveViewModel.retryClosures()}
+        menuLifecycle.addObserver(observer)
+        onDispose{menuLifecycle.removeObserver(observer)}
+    }
+    LaunchedEffect(selectedNavigation, liveViewModel.reloadRevision) {
+        if (selectedNavigation == 6 && liveMenuEnabled && liveViewModel.personas.isEmpty()) liveViewModel.refresh()
+    }
+    LaunchedEffect(liveMenuEnabled, selectedNavigation, liveViewModel.room) {
+        if ((!liveMenuEnabled && selectedNavigation == 6 && liveViewModel.room == null) ||
+            (selectedNavigation == 1 && destination == ImageToVideoDestination.Templates)) {
+            homeHasBeenOpened = true; selectedNavigation = 0
+        }
+    }
+    DisposableEffect(destination,selectedNavigation,startupSession.epoch) {
+        val key=java.util.UUID.randomUUID().toString()
+        val active=destination==ImageToVideoDestination.Templates&&selectedNavigation==2
+        if(active)topUpPaymentController.bindLivePresentation(key) {
+            destination==ImageToVideoDestination.Templates&&selectedNavigation==2
+        }
+        onDispose { if(active)topUpPaymentController.revokeLivePresentation(key) }
+    }
+    LaunchedEffect(liveSheetId, liveSheetRefresh) {
+        if (liveSheetId == null) return@LaunchedEffect
+        topUpState = TopUpUiState(isLoading = true, diamondBalance = backendState.diamondBalance)
+        try {
+            val sheet = liveSheetId
+            val catalog = repository.storeCatalog()
+            if (sheet != liveSheetId || !ownsTaskSession()) return@LaunchedEffect
+            topUpState = TopUpUiState(catalog = catalog, diamondBalance = catalog.userInfo?.currentDiamond ?: backendState.diamondBalance)
+            topUpPaymentController.retainAvailableProducts(catalog.products, catalog.userInfo)
+        } catch (c: CancellationException) { throw c }
+        catch (_: Exception) { topUpState = TopUpUiState(errorMessage = context.getString(R.string.live_request_error), diamondBalance = backendState.diamondBalance) }
+    }
+    LaunchedEffect(topUpPaymentController.currentOrderKey, liveSheetId) {
+        if (liveSheetId != null && topUpPaymentController.currentSheetId == liveSheetId)
+            liveSheetOrderKey = topUpPaymentController.currentOrderKey
+    }
+    LaunchedEffect(topUpPaymentController.successSerial, liveSheetId) {
+        val sheet = liveSheetId ?: return@LaunchedEffect
+        if (topUpPaymentController.successSheetId == sheet && liveSheetOrderKey != null &&
+            topUpPaymentController.successOrderKey == liveSheetOrderKey) {
+            refreshDiamondBalance()
+            if (sheet != liveSheetId || !ownsTaskSession()) return@LaunchedEffect
+            topUpPaymentController.revokeLivePresentation(sheet); liveSheetId = null
+            liveViewModel.room?.rechargeSettled()
         }
     }
 
@@ -1784,7 +1860,7 @@ private fun ImageToVideoHomeScreen(
         if (route != null) { selectedNavigation = route.selectedNavigation; destination = route.destination; setPendingTopUpReturnRoute(null) }
     }
 
-    CompositionLocalProvider(LocalShortMenuVisible provides shortMenuEnabled) {
+    CompositionLocalProvider(LocalShortMenuVisible provides shortMenuEnabled, LocalLiveMenuVisible provides liveMenuEnabled) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1795,6 +1871,10 @@ private fun ImageToVideoHomeScreen(
             ),
     ) {
         BackgroundGlow()
+        if (showLiveHistory) {
+            key("live-history:$dramaOwnerKey") { LiveHistoryScreen(liveGateway,onBack={showLiveHistory=false}) }
+            return@Box
+        }
         if (showDramaHistory) {
             key(dramaOwnerKey) { DramaHistoryScreen(homeFeedGateway,onBack={showDramaHistory=false},onOpen={id,episode ->
                 dramaNavigationSerial++;selectedDramaId=id;selectedDramaEpisodeId=episode;showDramaHistory=false;destination=ImageToVideoDestination.ShortDramaPlayer
@@ -1806,9 +1886,10 @@ private fun ImageToVideoHomeScreen(
                 gateway = homeFeedGateway,
                 balance = backendState.diamondBalance, isVip = backendState.isVip,
                 playbackEnabled = !showTemplateSubscription,
-                visible = destination == ImageToVideoDestination.Templates && renderedNavigation == 0,
+                visible = destination == ImageToVideoDestination.Templates && renderedNavigation == 0 && liveViewModel.room == null,
                 playbackViewModel = dramaViewModel, ownerKey = dramaOwnerKey, userId = startupSession.userId,
                 feedViewModel = homeFeedViewModel,
+                onOpenLive = { item -> liveViewModel.open(LivePersona(item.resourceId, item.title, item.coverUrl)) },
                 onOpenDrama = { dramaNavigationSerial++; selectedDramaId = it; selectedDramaEpisodeId=null; destination = ImageToVideoDestination.ShortDramaPlayer },
                 statusContent = { AttributionProfileRetry(authViewModel.attributionProfileRetryRequired, authViewModel::retryProfileRefresh) },
                 onSettings = { navigateFromBottomNavigation(3) },
@@ -1834,7 +1915,17 @@ private fun ImageToVideoHomeScreen(
         }
         when (destination) {
             ImageToVideoDestination.Templates -> {
-                if (renderedNavigation == 4) {
+                if (renderedNavigation == 6) {
+                    LiveCatalogScreen(
+                        liveViewModel.personas.map { LivePersonaUi(it.id,it.name,it.avatarUrl,it.description,it.badge) },
+                        liveViewModel.loading, liveViewModel.error?.let { context.getString(R.string.live_request_error) },
+                        liveViewModel.hasMore, emptyList(), null, onCategory = {},
+                        onRefresh = liveViewModel::refresh, onMore = { if(liveViewModel.error != null) liveViewModel.retry() else liveViewModel.more() },
+                        onOpen = { item -> liveViewModel.personas.firstOrNull { it.id == item.id }?.let(liveViewModel::open) },
+                        onBalance = ::navigateFromBalanceBadge, onProfile = { navigateFromBottomNavigation(3) },
+                        balance = backendState.diamondBalance, bottomBar = { BottomNavigation(6,::navigateFromBottomNavigation) },
+                    )
+                } else if (renderedNavigation == 4) {
                     dramaSaveableState.SaveableStateProvider("short:$dramaOwnerKey") { ShortDramaDiscoveryScreen(homeFeedGateway, backendState.diamondBalance, backendState.isVip,
                         onSettings={navigateFromBottomNavigation(3)},onSubscription=::navigateFromVipBadge,onBalance=::navigateFromBalanceBadge,
                         onNavigation=::navigateFromBottomNavigation,onHistory={showDramaHistory=true},
@@ -1843,6 +1934,7 @@ private fun ImageToVideoHomeScreen(
                 } else if (renderedNavigation != 0) {
                     TemplateBrowserScreen(
                         onWatchHistory = { showDramaHistory=true },
+                        onLiveHistory = { showLiveHistory=true },
                         topUpShowVipBadge = topUpEntrySource != "short_drama_unlock",
                         loadDiamondHistory = {
                             if (!ownsTaskSession()) throw CancellationException("Session changed")
@@ -1911,7 +2003,9 @@ private fun ImageToVideoHomeScreen(
                         onLoadMoreTemplates = ::loadNextTemplatePage,
                         onNavigationSelect = ::navigateFromBottomNavigation,
                         selectedProductId = topUpPaymentController.selectedProductId,
-                        productSelectionEnabled = !topUpPaymentController.productSelectionLocked,
+                        productSelectionEnabled = !topUpPaymentController.productSelectionLocked && !topUpPaymentController.operationBusy,
+                        purchaseOperationBusy = topUpPaymentController.operationBusy,
+                        canResumeOfficialReady = topUpPaymentController.canResumeOfficialReady,
                         topUpState = topUpState,
                         purchaseState = topUpPaymentController.state,
                         checkoutState = topUpPaymentController.checkoutState,
@@ -2081,6 +2175,48 @@ private fun ImageToVideoHomeScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 82.dp),
         )
+        liveViewModel.room?.let { controller ->
+            LiveRoomRoute(controller, onLeave = {
+                liveSheetId?.let(topUpPaymentController::revokeLivePresentation)
+                liveSheetId = null; liveViewModel.leave(); refreshDiamondBalance()
+            }, onRecharge = {
+                if (liveSheetId == null) {
+                    val sheet = java.util.UUID.randomUUID().toString()
+                    liveSheetId = sheet; liveSheetOrderKey = null
+                    topUpPaymentController.bindLivePresentation(sheet) {
+                        liveSheetId == sheet && liveViewModel.room === controller
+                    }
+                }
+            }, rechargeVisible = liveSheetId != null)
+        }
+        if (liveSheetId != null && liveViewModel.room != null) {
+            val controller = liveViewModel.room!!
+            val catalog = topUpState.catalog
+            LiveRechargeSheet(
+                products = catalog?.products.orEmpty().filter { it.canDisplayForPurchase(catalog?.userInfo) }.mapIndexed { index, product ->
+                    val pack = product.toCreditPackPresentation(catalog?.userInfo,index)
+                    LiveRechargeProductUi(pack.id,pack.credits.toLong(),(pack.bonus?:0).toLong(),pack.price)
+                }, selectedId = topUpPaymentController.selectedProductId,
+                loading = topUpState.isLoading,
+                busy = topUpPaymentController.operationBusy || topUpPaymentController.state is TopUpPurchaseState.Preparing,
+                selectionLocked = topUpPaymentController.productSelectionLocked,
+                checkStatus = topUpPaymentController.checkoutState is TopUpCheckoutState.AwaitingPayment ||
+                    (topUpPaymentController.checkoutState as? TopUpCheckoutState.Failed)?.actionRes == R.string.top_up_check_payment_status,
+                error = topUpState.errorMessage,
+                status = when (topUpPaymentController.checkoutState) {
+                    is TopUpCheckoutState.AwaitingPayment, TopUpCheckoutState.Launching -> context.getString(R.string.top_up_payment_waiting)
+                    is TopUpCheckoutState.Failed -> (topUpPaymentController.checkoutState as? TopUpCheckoutState.Failed)?.let { failed ->
+                        failed.messageRes?.let { diagnosticString(context.getString(it,*failed.messageArgs.toTypedArray()),"E-602") }
+                    } ?: context.getString(R.string.live_request_error)
+                    else -> null
+                }, onSelect = topUpPaymentController::selectProduct,
+                onBuy = { (localContext as? Activity)?.let { topUpPaymentController.prepare(it,if(controller.state.privateActive) "live_gift" else "live_private") } },
+                onClose = {
+                    liveSheetId?.let(topUpPaymentController::revokeLivePresentation); liveSheetId = null
+                    controller.rechargeDismissed()
+                }, onRetry = { liveSheetRefresh++ },
+            )
+        }
         val thirdPartyRoute = topUpPaymentController.state as? TopUpPurchaseState.ThirdPartyReady
         if (thirdPartyRoute != null && thirdPartyRoute.openMode == "webview" &&
             topUpPaymentController.checkoutVisible
@@ -2127,6 +2263,8 @@ private fun TemplateBrowserScreen(
     homeTaskBadges: List<HomeTaskStatusBadge>,
     selectedProductId: String?,
     productSelectionEnabled: Boolean,
+    purchaseOperationBusy: Boolean = false,
+    canResumeOfficialReady: Boolean = false,
     topUpState: TopUpUiState,
     purchaseState: TopUpPurchaseState,
     checkoutState: TopUpCheckoutState,
@@ -2162,6 +2300,7 @@ private fun TemplateBrowserScreen(
     onAttributionProfileRetry: () -> Unit = {},
     loadDiamondHistory: suspend (Int) -> List<yumo.achat.core.backend.WalletTransaction>,
     onWatchHistory: () -> Unit = {},
+    onLiveHistory: () -> Unit = {},
     topUpShowVipBadge: Boolean = true,
 ) {
     if (selectedNavigation == 2) {
@@ -2169,6 +2308,8 @@ private fun TemplateBrowserScreen(
             selectedNavigation = selectedNavigation,
             selectedProductId = selectedProductId,
             productSelectionEnabled = productSelectionEnabled,
+            purchaseOperationBusy = purchaseOperationBusy,
+            canResumeOfficialReady = canResumeOfficialReady,
             state = topUpState,
             isVip = backendState.isVip.takeIf { topUpShowVipBadge },
             onSubscription = onSubscription,
@@ -2190,6 +2331,7 @@ private fun TemplateBrowserScreen(
     if (selectedNavigation == 3) {
         MeScreen(
             onWatchHistory = onWatchHistory,
+            onLiveHistory = onLiveHistory,
             loadDiamondHistory = loadDiamondHistory,
             selectedNavigation = selectedNavigation,
             onConversationLog = onConversationLog,
@@ -2658,6 +2800,7 @@ private fun MeScreen(
     onBalanceClick: () -> Unit,
     loadDiamondHistory: suspend (Int) -> List<yumo.achat.core.backend.WalletTransaction> = { emptyList() },
     onWatchHistory: () -> Unit = {},
+    onLiveHistory: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var activeModule by rememberSaveable { mutableStateOf<String?>(null) }
@@ -2687,6 +2830,7 @@ private fun MeScreen(
                     when (entry) {
                         MeMenuEntry.Creations -> onConversationLog()
                         MeMenuEntry.WatchHistory -> onWatchHistory()
+                        MeMenuEntry.LiveHistory -> onLiveHistory()
                         MeMenuEntry.Feedback -> onFeedback()
                         MeMenuEntry.DiamondHistory -> activeModule = "diamonds"
                         MeMenuEntry.Privacy -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(BuildConfig.PRIVACY_POLICY_URL)))
@@ -4302,9 +4446,11 @@ internal fun TopUpScreen(
     onPreparePayment: () -> Unit,
     onRetry: () -> Unit,
     onNavigationSelect: (Int) -> Unit,
+    purchaseOperationBusy: Boolean = false,
+    canResumeOfficialReady: Boolean = false,
 ) {
     val catalog = state.catalog
-    val packs = catalog?.products.orEmpty().mapIndexed { index, product ->
+    val packs = catalog?.products.orEmpty().filter { it.canDisplayForPurchase(catalog?.userInfo) }.mapIndexed { index, product ->
         product.toCreditPackPresentation(catalog?.userInfo, index)
     }
     val selectedPack = packs.firstOrNull { it.id == selectedProductId }
@@ -4398,17 +4544,20 @@ internal fun TopUpScreen(
                             TopUpInlineStatus(stringResource(R.string.top_up_payment_waiting), AchatCyan)
                         }
                         Spacer(Modifier.height(8.dp))
-                        val isPreparing = purchaseState is TopUpPurchaseState.Preparing
+                        val isPreparing = purchaseOperationBusy || purchaseState is TopUpPurchaseState.Preparing
                         val terminalCheckout = checkoutState is TopUpCheckoutState.Failed ||
                             checkoutState == TopUpCheckoutState.Cancelled ||
                             checkoutState == TopUpCheckoutState.UserCancelled ||
                             checkoutState == TopUpCheckoutState.TimedOut ||
                             checkoutState is TopUpCheckoutState.Succeeded
-                        val isReady = (purchaseState is TopUpPurchaseState.OfficialReady ||
-                            purchaseState is TopUpPurchaseState.ThirdPartyReady) && !terminalCheckout
+                        val awaitingConfirmation = checkoutState is TopUpCheckoutState.AwaitingPayment
+                        val readyOfficial = (purchaseState as? TopUpPurchaseState.OfficialReady)?.record
+                            ?.let { !it.officialLaunchRequiresUserAction } == true
+                        val isReady = ((readyOfficial && !canResumeOfficialReady) || purchaseState is TopUpPurchaseState.ThirdPartyReady) && !terminalCheckout
                         StartChatButton(
                             label = when {
                                 isPreparing || isReconciling -> stringResource(R.string.top_up_preparing)
+                                awaitingConfirmation -> stringResource(R.string.top_up_check_payment_status)
                                 isReady -> stringResource(R.string.top_up_ready)
                                 checkoutState is TopUpCheckoutState.Failed && checkoutState.actionRes != null ->
                                     stringResource(checkoutState.actionRes)
@@ -4427,7 +4576,7 @@ internal fun TopUpScreen(
                     TopUpPurchaseStatus(purchaseState, checkoutState)
                     StartChatButton(
                         label = stringResource(R.string.top_up_try_again),
-                        enabled = !isReconciling && (checkoutState is TopUpCheckoutState.Failed ||
+                        enabled = !purchaseOperationBusy && !isReconciling && (checkoutState is TopUpCheckoutState.Failed ||
                             checkoutState == TopUpCheckoutState.Cancelled || checkoutState == TopUpCheckoutState.UserCancelled ||
                             checkoutState == TopUpCheckoutState.TimedOut),
                         onClick = onPreparePayment,
@@ -4457,9 +4606,9 @@ private fun TopUpPurchaseStatus(state: TopUpPurchaseState, checkoutState: TopUpC
         is TopUpCheckoutState.Succeeded -> TopUpInlineStatus(stringResource(R.string.top_up_payment_success), AchatCyan)
         is TopUpCheckoutState.Failed -> TopUpInlineStatus(
             if (checkoutState.recoverySummary != null) diagnosticString(
-                (checkoutState.messageRes?.let { stringResource(it) } ?: checkoutState.message) +
+                (checkoutState.messageRes?.let { stringResource(it,*checkoutState.messageArgs.toTypedArray()) } ?: checkoutState.message) +
                     "\n${checkoutState.recoverySummary}", "E-602",
-            ) else checkoutState.messageRes?.let { stringResource(it) } ?: checkoutState.message, AchatPink,
+            ) else diagnosticString(checkoutState.messageRes?.let { stringResource(it,*checkoutState.messageArgs.toTypedArray()) } ?: checkoutState.message,"E-602"), AchatPink,
         )
         TopUpCheckoutState.Cancelled -> TopUpInlineStatus(stringResource(R.string.top_up_payment_cancelled), AchatMuted)
         TopUpCheckoutState.UserCancelled -> TopUpInlineStatus(

@@ -43,3 +43,11 @@
 - Paid episode gate: Figma `MfqtmQVwTbHwxNJEc3IIjl` node `1226:5340`; padlock exported from `1226:5374` into `ic_drama_paid_lock.xml` with original geometry. Runtime card/background uses the real drama poster rather than mockup-specific episode scenes; existing close/diamond exports reused.
 
 - Short discovery homepage Figma `MfqtmQVwTbHwxNJEc3IIjl` node `1226:4528`: info glyph `1226:4601` and ranking flame `1338:3140` exported as SVG and converted with original paths to `ic_short_banner_info.xml` / `ic_short_rank_fire.xml`. Banner illustration is supplied entirely by the runtime backend poster; client-built gift/ribbon/bow geometry was removed per user correction; crown reuses the existing subscription asset. No mockup benefit text, promotional entitlement or placeholder drama cover is hardcoded.
+
+## Live navigation icon
+
+`app/src/main/res/drawable/ic_nav_live.xml` uses the four original paths exported from user-provided Figma file `xM4rdNb4EXGpDqBIFe1VMo`, node `1661:4441` (Live Equalizer Icon), adapted to Android VectorDrawable. Reference: https://www.figma.com/design/xM4rdNb4EXGpDqBIFe1VMo/AB-?node-id=1661-4441 . No Figma example persona photos are bundled as real catalog data.
+
+### Live room prototype controls
+- Source: user-provided Figma `xM4rdNb4EXGpDqBIFe1VMo`, frame `1659:2` (live room).
+- `ic_live_room_{send,lock,report,sound,close}.xml`: exact exported SVG path geometry converted to Android vector drawables; no runtime Figma URLs. Prototype portrait, example audience and chat content are not bundled; media and room data remain service-backed. Use is subject to the source design's release rights.

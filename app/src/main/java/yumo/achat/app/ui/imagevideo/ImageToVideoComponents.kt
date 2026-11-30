@@ -1160,6 +1160,7 @@ private fun PhotoGlyph(modifier: Modifier = Modifier) {
 }
 
 internal val LocalShortMenuVisible=compositionLocalOf {false}
+internal val LocalLiveMenuVisible=compositionLocalOf {false}
 internal fun resolvedBottomNavigationIndex(index:Int,shortVisible:Boolean)=if(index==4 && !shortVisible)0 else index
 
 @Composable
@@ -1181,7 +1182,7 @@ internal fun BottomNavigation(selectedIndex: Int, onSelect: (Int) -> Unit, fullB
         NavItem(stringResource(R.string.nav_home), R.drawable.ic_nav_home, visibleIndex == 0) { onSelect(0) }
         if(shortVisible) NavItem(stringResource(R.string.nav_short), R.drawable.ic_nav_short, visibleIndex == 4) { onSelect(4) }
         NavItem(stringResource(R.string.nav_video), R.drawable.ic_nav_video, visibleIndex == 5) { onSelect(5) }
-        NavItem(stringResource(R.string.nav_image), R.drawable.ic_nav_image, visibleIndex == 1) { onSelect(1) }
+        if (LocalLiveMenuVisible.current) NavItem(stringResource(R.string.live_menu), R.drawable.ic_nav_live, visibleIndex == 6) { onSelect(6) }
     }
 }
 

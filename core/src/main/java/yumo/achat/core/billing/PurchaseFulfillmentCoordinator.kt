@@ -14,6 +14,7 @@ internal class PurchaseFulfillmentCoordinator(
 
     suspend fun fulfill(
         purchaseToken: String,
+        onFirstSuccess: () -> Unit = {},
         operation: suspend () -> BillingResult<Unit>,
     ): BillingResult<Unit> {
         val work = synchronized(lock) {
@@ -27,6 +28,7 @@ internal class PurchaseFulfillmentCoordinator(
                 if (result.isSuccess) {
                     onFulfilled(purchaseToken)
                     synchronized(lock) { fulfilledTokens += purchaseToken }
+                    onFirstSuccess()
                 }
                 result
             }.also { deferred ->

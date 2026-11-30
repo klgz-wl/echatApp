@@ -52,32 +52,6 @@ class PaymentCoordinator @Inject constructor(val engine: PaymentEngine, private 
                 if (sessions.current?.epoch == epoch) engine.expireCheckout(key)
             }
         }
-        scope.launch {
-            combine(foreground, state) { active, snapshot ->
-                snapshot.takeIf { active && it.record?.stage == PaymentStage.CLOSED &&
-                    it.record.initialized?.channelType == "official" && !it.record.locallyReleased }
-                    ?.let { Triple(it.epoch, it.record!!.key, it.record.initialized?.sdkParams?.productId) }
-            }.distinctUntilChanged().collectLatest { candidate ->
-                val (epoch, key, sku) = candidate ?: return@collectLatest
-                if (sku.isNullOrBlank()) return@collectLatest
-                repeat(3) { attempt ->
-                    if (sessions.current?.epoch != epoch) return@collectLatest
-                    val queried = try {
-                        if (!billing.connect().isSuccess) null else billing.queryPurchases(
-                            yumo.achat.core.billing.BillingProductType.IN_APP, emitRecoveryEvents = false)
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { null }
-                    if (sessions.current?.epoch != epoch) return@collectLatest
-                    if (queried?.isSuccess == true) {
-                        val owned = queried.data.orEmpty().any { it.productId == sku && it.purchaseState in setOf(
-                            yumo.achat.core.billing.PurchaseState.PENDING, yumo.achat.core.billing.PurchaseState.PURCHASED) }
-                        engine.releaseClosedOfficial(key, owned, true)
-                        return@collectLatest
-                    }
-                    if (attempt < 2) delay(1500L * (attempt + 1))
-                }
-            }
-        }
         scope.launch { sessions.state.map { it?.epoch }.distinctUntilChanged().collectLatest { engine.restore() } }
         scope.launch {
             foreground.collectLatest { active ->
@@ -100,7 +74,8 @@ class PaymentCoordinator @Inject constructor(val engine: PaymentEngine, private 
         scope.launch {
             state.map { it.epoch to it.record?.takeIf { record -> record.stage == PaymentStage.SUCCESS }?.key }
                 .distinctUntilChanged().collectLatest { (epoch, key) ->
-                    if (key != null && sessions.current?.epoch == epoch) refreshWallet()
+                    val owner = sessions.current
+                    if (key != null && owner?.epoch == epoch) refreshWallet(owner)
                 }
         }
     }
@@ -132,7 +107,8 @@ class PaymentCoordinator @Inject constructor(val engine: PaymentEngine, private 
         }
     }
 
-    fun retry(key: String) { scope.launch {
+    fun retry(key: String) { scope.launch { retryAwait(key) } }
+    suspend fun retryAwait(key: String) {
         val snapshot = state.value
         val epoch = sessions.current?.epoch
         if (snapshot.record?.key == key && snapshot.record.officialResultUnconfirmed && snapshot.epoch == epoch) {
@@ -145,7 +121,46 @@ class PaymentCoordinator @Inject constructor(val engine: PaymentEngine, private 
             catch (_: Exception) { /* Preserve the unresolved order. */ }
             if (sessions.current?.epoch == epoch) withTimeoutOrNull(15_000) { engine.poll(key) }
         } else engine.retry(key)
-    } }
+    }
+    /** Original-order status checks must never resume or open a checkout. */
+    suspend fun checkAwait(key:String) {
+        val snapshot=state.value
+        val epoch=sessions.current?.epoch?:return
+        val record=snapshot.record?.takeIf{snapshot.epoch==epoch&&it.key==key}?:return
+        val originalOrder=record.orderId
+        val originalSku=record.initialized?.sdkParams?.productId
+        var ownedSnapshot:List<yumo.achat.core.billing.BillingPurchase>?=null
+        if(record.initialized?.channelType=="official") {
+            try { withTimeoutOrNull(15_000) {
+                val connected=billing.connect()
+                if(sessions.current?.epoch!=epoch)return@withTimeoutOrNull
+                if(!connected.isSuccess){engine.officialPreparationDiagnostic(key,"BILLING_INITIALIZATION",connected.responseCode);return@withTimeoutOrNull}
+                if(originalSku.isNullOrBlank()){engine.officialPreparationDiagnostic(key,"PRODUCT_QUERY",yumo.achat.core.billing.BillingResponseCode.ITEM_UNAVAILABLE);return@withTimeoutOrNull}
+                val products=billing.queryProducts(listOf(originalSku),yumo.achat.core.billing.BillingProductType.IN_APP)
+                if(sessions.current?.epoch!=epoch)return@withTimeoutOrNull
+                val found=products.isSuccess&&products.data.orEmpty().any{it.id==originalSku&&it.productType==yumo.achat.core.billing.BillingProductType.IN_APP&&it.currencyCode.matches(Regex("[A-Z]{3}"))&&it.price.isNotBlank()}
+                engine.officialPreparationDiagnostic(key,if(found)"PRODUCT_READY" else "PRODUCT_QUERY",products.responseCode)
+                // Read-only: no consume or purchase recovery emission.
+                val owned=billing.queryPurchases(yumo.achat.core.billing.BillingProductType.IN_APP,emitRecoveryEvents=false)
+                if(sessions.current?.epoch!=epoch)return@withTimeoutOrNull
+                if(owned.isSuccess)ownedSnapshot=owned.data
+                else engine.officialPreparationDiagnostic(key,"OWNED_QUERY",owned.responseCode)
+            } }
+            catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){ /* Keep historical payment facts when a current probe cannot complete. */ }
+        }
+        if(sessions.current?.epoch!=epoch)return
+        withTimeoutOrNull(15_000){engine.checkStatus(key,expectedEpoch=epoch)}
+        if(sessions.current?.epoch!=epoch)return
+        val checked=state.value.takeIf{it.epoch==epoch}?.record?:return
+        // Only an original CLOSED order can be released, under this same purchase admission.
+        if(checked.key==key&&checked.orderId==originalOrder&&checked.stage==PaymentStage.CLOSED&&
+            !checked.locallyReleased&&checked.initialized?.channelType=="official"&&
+            checked.initialized?.sdkParams?.productId==originalSku&&
+            !originalSku.isNullOrBlank()&&closedOfficialReleaseEvidence(ownedSnapshot,originalSku)) {
+            engine.releaseClosedOfficial(key,hasStorePurchase=false,querySucceeded=true,expectedEpoch=epoch)
+        }
+    }
     fun close(key: String) { scope.launch { engine.close(key) } }
     fun opened(key: String) { scope.launch { engine.opened(key) } }
     fun poll(key: String) { scope.launch { engine.poll(key) } }
@@ -155,10 +170,10 @@ class PaymentCoordinator @Inject constructor(val engine: PaymentEngine, private 
     fun pageEvent(key: String, type: String, details: PaymentClientEventDetails? = null) {
         scope.launch { engine.pageEvent(key, type, details) }
     }
-    suspend fun refreshWallet() {
-        try { wallet.refreshBalance(); wallet.refreshProducts(); wallet.loadRecords(refresh = true) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { /* 不改写支付成功；页面支持再次刷新。 */ }
+    suspend fun refreshWallet(owner: yumo.achat.core.auth.Session? = sessions.current) {
+        if (owner == null || sessions.current?.epoch != owner.epoch || sessions.current?.userId != owner.userId) return
+        // Payment completion must not await wallet network or borrow a later account.
+        wallet.scheduleSync(owner)
     }
 }
 

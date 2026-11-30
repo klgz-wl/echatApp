@@ -18,12 +18,15 @@ class WalletRepositoryTest {
         var productQuery: List<String>? = null
         var failRecords = false
         val pages = mutableListOf<Int>()
-        override suspend fun currencies() = balance()
+        val currencyOwners = mutableListOf<yumo.achat.core.auth.Session>()
+        val recordOwners = mutableListOf<yumo.achat.core.auth.Session>()
+        override suspend fun currencies(session: yumo.achat.core.auth.Session): ApiResponse<CurrencyResponse> { currencyOwners += session; return balance() }
         override suspend fun products(type: String, platform: String, location: String): ApiResponse<ProductsResponse> {
             productQuery = listOf(type, platform, location)
             return ApiResponse(0, data = ProductsResponse(products))
         }
-        override suspend fun transactions(page: Int, pageSize: Int): ApiResponse<TransactionsResponse> {
+        override suspend fun transactions(page: Int, pageSize: Int, session: yumo.achat.core.auth.Session): ApiResponse<TransactionsResponse> {
+            recordOwners += session
             pages.add(page)
             if (failRecords) return ApiResponse(1)
             val entries = if (page == 1) listOf(transaction("one", -14), transaction("two", 40))
@@ -37,6 +40,34 @@ class WalletRepositoryTest {
         val sessions = SessionCoordinator(MemoryStorage())
         sessions.saveLogin(AuthResponse("token", "refresh", "user"))
         return Triple(WalletRepository(api, sessions, WalletConfiguration("diamond", "store", 2)), api, sessions)
+    }
+    @Test fun `queued old balance read does not borrow new session after lock handoff`() = runBlocking {
+        val (repository, api, sessions) = fixture()
+        val original = sessions.current!!
+        val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+        api.balance = { entered.complete(Unit); release.await(); ApiResponse(0, data = CurrencyResponse("user", 10)) }
+        val first = async { runCatching { repository.refreshBalance(original) } }
+        entered.await()
+        val queued = async { runCatching { repository.refreshBalance(original) } }
+        kotlinx.coroutines.yield()
+        sessions.saveLogin(AuthResponse("new-token", "new-refresh", "user"))
+        release.complete(Unit)
+        assertTrue(first.await().exceptionOrNull() is ServiceFailure.Superseded)
+        assertTrue(queued.await().exceptionOrNull() is ServiceFailure.Superseded)
+        assertEquals(listOf(original), api.currencyOwners)
+    }
+    @Test fun `async balance completion after account switch cannot read records for new user`() = runBlocking {
+        val (repository, api, sessions) = fixture()
+        val original = sessions.current!!
+        val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+        api.balance = { entered.complete(Unit); release.await(); ApiResponse(0, data = CurrencyResponse("user", 10)) }
+        val scheduled = repository.scheduleSync(original)
+        entered.await()
+        sessions.saveLogin(AuthResponse("new-token", "new-refresh", "other-user"))
+        release.complete(Unit); scheduled.join()
+        assertEquals(listOf(original), api.currencyOwners)
+        assertTrue(api.recordOwners.isEmpty())
+        assertNull(repository.state.value.balance)
     }
     @Test fun `payment product classification uses backend type not names or SKU`() = runBlocking {
         val (repository, api, sessions) = fixture()

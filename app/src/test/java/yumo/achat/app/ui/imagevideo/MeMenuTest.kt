@@ -5,7 +5,7 @@ import org.junit.Test
 
 class MeMenuTest {
     @Test fun `Me modules match profile design order`() {
-        assertEquals(listOf("Creations", "WatchHistory", "Feedback", "DiamondHistory", "Privacy", "Terms", "Version"),
+        assertEquals(listOf("Creations", "WatchHistory", "LiveHistory", "Feedback", "DiamondHistory", "Privacy", "Terms", "Version"),
             meMenuEntries().map { it.name })
     }
     @Test fun `diamond records honor expense and income types`() {

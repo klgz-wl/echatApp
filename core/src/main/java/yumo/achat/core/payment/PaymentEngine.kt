@@ -47,7 +47,8 @@ data class PaymentViewState(val epoch: String? = null, val record: PaymentRecord
 @Singleton
 class PaymentEngine @Inject constructor(private val storage: PaymentStorage, private val repository: PaymentRepository,
     private val orders: PaymentOrderFactory, private val sessions: SessionCoordinator, private val events: PaymentEventSink,
-    private val clock: PaymentClock, private val config: PaymentConfiguration, private val tracker: EventTracker = NoOpEventTracker) {
+    private val clock: PaymentClock, private val config: PaymentConfiguration, private val tracker: EventTracker = NoOpEventTracker,
+    private val officialClosureProbe: OfficialClosureProbe = OfficialClosureProbe { null }) {
     private val lock = Mutex()
     private var records = emptyList<PaymentRecord>()
     private var loaded = false
@@ -162,7 +163,7 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             if (saved != null) {
                 val restored = when (saved.stage) {
                     PaymentStage.CREATING -> saved.copy(stage = PaymentStage.UNCERTAIN, error = "order_unknown")
-                    PaymentStage.OFFICIAL_READY -> saved.copy(stage = PaymentStage.CLOSED)
+                    PaymentStage.OFFICIAL_READY -> saved.copy(officialLaunchRequiresUserAction = true)
                     else -> saved
                 }
                 val recovered = if (restored.thirdParty && restored.unresolved && restored.stage != PaymentStage.AWAITING_FULFILLMENT && restored.expired(clock.now()))
@@ -179,14 +180,108 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
                 local.obfuscatedAccountId?.takeIf(String::isNotBlank)?.let {it!=remote.obfuscatedAccountId}==true ||
                 local.obfuscatedProfileId?.takeIf(String::isNotBlank)?.let {it!=remote.obfuscatedProfileId}==true ||
                 (remote.paymentMethod=="google_play" && !localSku.isNullOrBlank() && localSku!=remote.providerProductId) ||
+                // A released order can only be skipped if its frozen business quote still matches.
+                // Active Google checkout display quotes may legitimately differ from the server business quote.
+                (local.locallyReleased && local.quoteSource=="server_snapshot" && (local.quotePrice?.let{it!=remote.amount}==true ||
+                    local.quoteCurrency?.let{it!=remote.currency}==true)) ||
                 local.stage==PaymentStage.SUCCESS)throw PaymentFailure.InvalidResponse
         }
     }
-    suspend fun buy(productId: String, source: String, product: yumo.achat.core.wallet.CoinProduct? = null) = guarded { session ->
+    private fun officialSku(record:PaymentRecord):String? =
+        record.initialized?.takeIf{it.channelType=="official"}?.sdkParams?.productId?.takeIf(String::isNotBlank)
+            ?: record.officialFallbackProductId?.takeIf(String::isNotBlank)
+
+    private fun closureIdentityMatches(left:PaymentRecord,right:PaymentRecord):Boolean {
+        if(left.userId!=right.userId || left.orderId!=right.orderId || left.productId!=right.productId ||
+            officialSku(left)!=officialSku(right))return false
+        if(left.quoteSource=="server_snapshot"&&right.quoteSource=="server_snapshot"){
+            if(left.quotePrice!=null&&right.quotePrice!=null&&left.quotePrice!=right.quotePrice)return false
+            if(left.quoteCurrency!=null&&right.quoteCurrency!=null&&left.quoteCurrency!=right.quoteCurrency)return false
+        }
+        if(left.obfuscatedAccountId!=null&&right.obfuscatedAccountId!=null&&left.obfuscatedAccountId!=right.obfuscatedAccountId)return false
+        if(left.obfuscatedProfileId!=null&&right.obfuscatedProfileId!=null&&left.obfuscatedProfileId!=right.obfuscatedProfileId)return false
+        return true
+    }
+
+    /** Called only by buy, while the outer purchase admission and this engine lock are held. */
+    private enum class ClosureAdmission { Ready, Blocked, PaidOrderHandled }
+    private suspend fun releaseHistoricalClosures(session:Session):ClosureAdmission {
+        val historical=storage.priorOfficialClosures(session.userId).filter {
+            it.userId==session.userId && it.stage==PaymentStage.CLOSED && it.initialized?.channelType=="official" && it.productType!="membership"
+        }
+        owner(session)
+        val candidates=records.filter{it.userId==session.userId&&it.productType=="diamond"&&it.stage==PaymentStage.CLOSED&&
+            it.initialized?.channelType=="official"&&!it.locallyReleased}.toMutableList()
+        for(prior in historical){
+            val sameOrder=records.filter{it.orderId==prior.orderId}
+            if(sameOrder.any{!closureIdentityMatches(it,prior)})return ClosureAdmission.Blocked
+            // Existing active/unknown state always wins. Old CLOSED is never proof that a later launch was cancelled.
+            if(sameOrder.isNotEmpty())continue
+            val duplicate=candidates.firstOrNull{it.orderId==prior.orderId}
+            if(duplicate!=null){if(!closureIdentityMatches(duplicate,prior))return ClosureAdmission.Blocked;continue}
+            if(prior.orderId.isNullOrBlank()||prior.productId.isBlank()||officialSku(prior).isNullOrBlank()||
+                prior.quotePrice?.let{it.isFinite()&&it>=0}!=true||prior.quoteCurrency?.matches(Regex("[A-Z]{3}"))!=true)return ClosureAdmission.Blocked
+            val kind=orders.productKind(prior.productId,session);owner(session)
+            if(kind!=PaymentProductKind.Recharge)return ClosureAdmission.Blocked
+            candidates+=prior.copy(key=UUID.randomUUID().toString(),officialCheckoutReleased=false,productType="diamond",source="restored")
+        }
+        if(candidates.isEmpty())return ClosureAdmission.Ready
+        for(candidate in candidates){
+            val orderId=candidate.orderId?:return ClosureAdmission.Blocked
+            try{candidate.initialized?.validate(orderId)?:return ClosureAdmission.Blocked}catch(_:PaymentFailure.InvalidResponse){return ClosureAdmission.Blocked}
+        }
+        val purchases=officialClosureProbe.purchases()
+        owner(session)
+        for(candidate in candidates){
+            val sku=officialSku(candidate)?:return ClosureAdmission.Blocked
+            if(!closedOfficialReleaseEvidence(purchases,sku))return ClosureAdmission.Blocked
+        }
+        // Verify every exact old order before writing any release or creating a new order.
+        for(candidate in candidates){
+            val orderId=candidate.orderId?:return ClosureAdmission.Blocked
+            val status=repository.status(orderId,session);owner(session)
+            if(status.orderId!=orderId)return ClosureAdmission.Blocked
+            if(status.status=="paid"){
+                query(candidate.copy(officialCheckoutReleased=false),session,closing=false,knownStatus=status)
+                return ClosureAdmission.PaidOrderHandled
+            }
+            if(status.status!="pending")return ClosureAdmission.Blocked
+        }
+        val released=candidates.map{it.copy(officialCheckoutReleased=true,error=null,officialResultUnconfirmed=false,officialPurchasePending=false,officialLaunchRequiresUserAction=false)}
+        val updated=records.filterNot{existing->released.any{it.key==existing.key}}+released
+        storage.write(updated)
+        records=updated
+        owner(session)
+        return ClosureAdmission.Ready
+    }
+
+    suspend fun buy(productId: String, source: String, product: yumo.achat.core.wallet.CoinProduct? = null,
+        expectedEpoch:String? = sessions.current?.epoch) = guarded { session ->
+        // Capture at the call boundary, before waiting for this engine's mutex.
+        if(expectedEpoch==null || session.epoch!=expectedEpoch)return@guarded
         if (config.baseUrl.isBlank()) {
             mutable.value = PaymentViewState(session.epoch, PaymentRecord(UUID.randomUUID().toString(), session.userId, productId, source, stage = PaymentStage.FAILED, error = "unavailable"))
             notifyFailure(session)
             return@guarded
+        }
+        // Existing active or unknown creation always retains its original key/product before optional legacy lookup.
+        val activeOld=records.lastOrNull{it.userId==session.userId&&it.unresolved&&
+            !(it.stage==PaymentStage.CLOSED&&it.initialized?.channelType=="official"&&it.productId!=productId)}
+        if(activeOld!=null){
+            if(activeOld.stage==PaymentStage.OFFICIAL_READY&&activeOld.productId!=productId)
+                save(activeOld.copy(officialLaunchRequiresUserAction=true),session,false)
+            else if(activeOld.recoveryRequired)save(activeOld,session,false)else resume(activeOld.copy(source=source),session)
+            return@guarded
+        }
+        when(releaseHistoricalClosures(session)) {
+            ClosureAdmission.PaidOrderHandled -> return@guarded
+            ClosureAdmission.Blocked -> {
+                mutable.value=PaymentViewState(epoch=session.epoch,record=records.lastOrNull{it.userId==session.userId&&it.unresolved},
+                    recoveryLookupFailed=true,recoveryLookupError="recovery_lookup_failed")
+                notifyFailure(session)
+                return@guarded
+            }
+            ClosureAdmission.Ready -> Unit
         }
         val old = records.lastOrNull { it.userId == session.userId && it.unresolved }
         if (old != null) {
@@ -340,11 +435,31 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
         dismissals.remove(record.key)
         when {
             record.stage == PaymentStage.AWAITING_FULFILLMENT -> query(record, session, closing = false)
-            record.orderId == null -> create(record, session)
+            record.orderId == null -> {
+                // Recover the frozen original request, then require explicit continuation once its quote is known.
+                // A history/status retry must not give an old operation a new automatic checkout permission.
+                val recovering=record.copy(officialLaunchRequiresUserAction=true)
+                save(recovering,session,false)
+                create(recovering,session)
+            }
             record.initialized == null -> initialize(record, session)
-            record.stage == PaymentStage.OFFICIAL_READY -> save(record, session, false)
+            record.stage == PaymentStage.OFFICIAL_READY -> save(record.copy(officialLaunchRequiresUserAction=false), session, false)
             !record.thirdParty -> if (record.stage == PaymentStage.CLOSED) {
-                save(record.copy(stage = PaymentStage.OFFICIAL_READY, error = null), session, false)
+                val status=try{repository.status(record.orderId,session)}
+                catch(cancelled:CancellationException){throw cancelled}
+                catch(failure:Exception){
+                    owner(session)
+                    save(record.copy(stage=PaymentStage.UNCERTAIN,officialResultUnconfirmed=true,
+                        error=safeError(failure,"verification_failed")),session,false)
+                    return
+                }
+                owner(session)
+                if(status.orderId!=record.orderId){
+                    save(record.copy(stage=PaymentStage.UNCERTAIN,officialResultUnconfirmed=true,error="verification_failed"),session,false)
+                    return
+                }
+                if(status.status=="pending")save(record.copy(stage=PaymentStage.OFFICIAL_READY,error=null,officialLaunchRequiresUserAction=false),session,false)
+                else query(record,session,closing=false,knownStatus=status)
             } else {
                 query(record, session, closing = false)
             }
@@ -396,19 +511,31 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             save(record.copy(error = null), session)
         }
     }
+    /** Explicit original-order lookup; unlike automatic polling, CLOSED and READY are checkable without opening SDK. */
+    suspend fun checkStatus(key:String,expectedEpoch:String?=sessions.current?.epoch) = guarded { session ->
+        if(expectedEpoch==null||session.epoch!=expectedEpoch)return@guarded
+        val record=current(key,session)?.takeIf{!it.orderId.isNullOrBlank()}?:return@guarded
+        val checked=when {
+            record.initialized?.channelType!="official" -> record
+            record.stage==PaymentStage.OFFICIAL_READY -> record.copy(officialResultUnconfirmed=false,officialLaunchRequiresUserAction=true)
+            record.stage in setOf(PaymentStage.CLOSED,PaymentStage.UNCERTAIN) -> record.copy(officialResultUnconfirmed=true)
+            else -> record
+        }
+        query(checked,session,closing=false,publish=mutable.value.record==null || mutable.value.record?.key==key,preserveUnlaunchedState=true)
+    }
     suspend fun poll(key: String) = guarded { session ->
         val record = current(key, session) ?: return@guarded
         if (record.orderId != null && record.unresolved &&
             (record.thirdParty || shouldAutoPollPayment(record))
         ) query(record, session, closing = false)
     }
-    private suspend fun query(record: PaymentRecord, session: Session, closing: Boolean, publish: Boolean = true): PaymentRecord {
+    private suspend fun query(record: PaymentRecord, session: Session, closing: Boolean, publish: Boolean = true, knownStatus:PaymentOrderStatus?=null, preserveUnlaunchedState:Boolean=false): PaymentRecord {
         if (record.productType != "diamond") return record
         val visible = publish && mutable.value.checkoutVisible
         if (publish) mutable.value = PaymentViewState(session.epoch, record, visible, busy = closing)
         var next = record
         try {
-            val response = if (closing) repository.close(record.orderId!!, session) else repository.status(record.orderId!!, session)
+            val response = knownStatus ?: if (closing) repository.close(record.orderId!!, session) else repository.status(record.orderId!!, session)
             owner(session)
             if (response.orderId != record.orderId) throw PaymentFailure.InvalidResponse
             next = when {
@@ -419,8 +546,15 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
                     error = response.safeFailureReason ?: if (response.status == "expired") "timeout" else "payment_failed", retryAction = response.safeRetryAction)
                 response.status == "paid" -> record.copy(stage = PaymentStage.AWAITING_FULFILLMENT, error = null, retryAction = null)
                 response.status == "pending" -> record.copy(
-                    stage = if (record.thirdParty) PaymentStage.CHECKOUT else if (record.officialResultUnconfirmed)
-                        PaymentStage.UNCERTAIN else PaymentStage.OFFICIAL_LAUNCHED,
+                    stage = when {
+                        preserveUnlaunchedState && record.initialized?.channelType=="official" &&
+                            record.stage in setOf(PaymentStage.CLOSED,PaymentStage.OFFICIAL_READY) -> record.stage
+                        record.thirdParty -> PaymentStage.CHECKOUT
+                        record.officialResultUnconfirmed -> PaymentStage.UNCERTAIN
+                        else -> PaymentStage.OFFICIAL_LAUNCHED
+                    },
+                    officialLaunchRequiresUserAction=record.officialLaunchRequiresUserAction ||
+                        (preserveUnlaunchedState && record.stage==PaymentStage.OFFICIAL_READY),
                     error = if (record.officialResultUnconfirmed) "payment_unconfirmed" else response.safeFailureReason,
                     retryAction = response.safeRetryAction,
                 )
@@ -513,10 +647,11 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
     suspend fun claimOfficial(key: String): PaymentRecord? {
         var result: PaymentRecord? = null
         guarded { session ->
-            val record = current(key, session)?.takeIf { it.stage == PaymentStage.OFFICIAL_READY } ?: return@guarded
+            val record = current(key, session)?.takeIf { it.stage == PaymentStage.OFFICIAL_READY && !it.officialLaunchRequiresUserAction } ?: return@guarded
             val now = clock.now()
             val launched = record.copy(
                 stage = PaymentStage.OFFICIAL_LAUNCHED,
+                officialPreparationStage = null, officialPreparationCode = null, error = null,
                 openedAt = record.openedAt ?: now,
                 deadline = record.deadline ?: now + config.maxSeconds * 1000L,
             )
@@ -524,6 +659,29 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             result = launched
         }
         return result
+    }
+    /** Strong preparation evidence for this original order, never proof that an accepted checkout was cancelled. */
+    suspend fun officialPreparationNotLaunched(key:String,stage:String,code:Int?) = guarded { session ->
+        val record=current(key,session)?:return@guarded
+        if(record.initialized?.channelType!="official" || record.officialSdkLaunchAccepted || record.officialPurchasePending ||
+            record.locallyReleased || record.stage !in setOf(PaymentStage.OFFICIAL_READY,PaymentStage.OFFICIAL_LAUNCHED,PaymentStage.UNCERTAIN))return@guarded
+        if(stage !in setOf("NO_ATTEMPT","BILLING_INITIALIZATION","PRODUCT_QUERY","ORDER_CREATION","PURCHASE") ||
+            (stage=="PURCHASE"&&(code==null||code==yumo.achat.core.billing.BillingResponseCode.OK)))return@guarded
+        save(record.copy(stage=PaymentStage.OFFICIAL_READY,officialLaunchRequiresUserAction=true,
+            officialResultUnconfirmed=false,officialCheckoutReleased=false,officialPreparationStage=stage,
+            officialPreparationCode=code,openedAt=null,deadline=null,error="official_preparation_failed"),session,false)
+        notifyFailure(session)
+    }
+    /** Safe current preparation diagnostics only; no price, fulfillment, release, or historical launch inference. */
+    suspend fun officialPreparationDiagnostic(key:String,stage:String,code:Int?,sdkAccepted:Boolean=false)=guarded { session ->
+        val record=current(key,session)?:return@guarded
+        if(record.initialized?.channelType!="official")return@guarded
+        // A connection/product probe cannot prove a prior checkout-launch or order-preparation failure is fixed.
+        if(!sdkAccepted&&stage in setOf("BILLING_INITIALIZATION","PRODUCT_QUERY","PRODUCT_READY","OWNED_QUERY")&&
+            record.officialPreparationStage in setOf("PURCHASE","ORDER_CREATION","NO_ATTEMPT"))return@guarded
+        save(record.copy(officialPreparationStage=stage,officialPreparationCode=code,
+            officialSdkLaunchAccepted=record.officialSdkLaunchAccepted||sdkAccepted),session,
+            mutable.value.checkoutVisible,publish=mutable.value.record==null||mutable.value.record?.key==key)
     }
     /** A returned/expired checkout is unknown, never an implicit cancellation. */
     suspend fun officialResultUnconfirmed(key: String) = guarded { session ->
@@ -534,7 +692,7 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             error = "payment_unconfirmed"), session, false)
     }
 
-    suspend fun officialResult(key: String, cancelledOrUnavailable: Boolean, consumed: Boolean = false, failed: Boolean = false, userCancelled: Boolean = false, pendingStorePurchase: Boolean = false): Boolean {
+    suspend fun officialResult(key: String, cancelledOrUnavailable: Boolean, consumed: Boolean = false, failed: Boolean = false, userCancelled: Boolean = false, pendingStorePurchase: Boolean = false, sdkLaunchAccepted:Boolean=true): Boolean {
         var fulfilled = false
         guarded { session ->
             val record = current(key, session) ?: return@guarded
@@ -548,19 +706,25 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
                 return@guarded
             }
             val present = mutable.value.record == null || mutable.value.record?.key == key
+            if(record.officialPurchasePending && (userCancelled||cancelledOrUnavailable||failed)){
+                fulfilled=query(record,session,closing=false,publish=present).stage==PaymentStage.SUCCESS
+                return@guarded
+            }
             // Only an explicit Play cancellation releases this order's amount selection.
             // 不把 consume 完成当作已发币，继续等真实充值通知。
             val now = clock.now()
             save(record.copy(
                 stage = when {
-                    userCancelled || cancelledOrUnavailable -> PaymentStage.CLOSED
+                    userCancelled && sdkLaunchAccepted || cancelledOrUnavailable && sdkLaunchAccepted -> PaymentStage.CLOSED
                     failed -> PaymentStage.FAILED
                     consumed -> PaymentStage.OFFICIAL_CONSUMED
                     else -> PaymentStage.OFFICIAL_LAUNCHED
                 },
                 officialResultUnconfirmed = false,
                 officialPurchasePending = pendingStorePurchase,
-                officialCheckoutReleased = userCancelled || record.officialCheckoutReleased,
+                officialCheckoutReleased = (userCancelled && sdkLaunchAccepted) || record.officialCheckoutReleased,
+                officialSdkLaunchAccepted=record.officialSdkLaunchAccepted||sdkLaunchAccepted,
+                officialUserCancelled=record.officialUserCancelled||(userCancelled&&sdkLaunchAccepted),
                 openedAt = if (!cancelledOrUnavailable && !consumed && !userCancelled) record.openedAt ?: now else record.openedAt,
                 deadline = if (!cancelledOrUnavailable && !consumed && !userCancelled) record.deadline ?: now + config.maxSeconds * 1000L else record.deadline,
             ), session, false, publish = present)
@@ -573,7 +737,8 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
         return fulfilled
     }
     /** Legacy CLOSED alone is ambiguous; require fresh Play-empty and backend-pending evidence. */
-    suspend fun releaseClosedOfficial(key: String, hasStorePurchase: Boolean, querySucceeded: Boolean) = guarded { session ->
+    suspend fun releaseClosedOfficial(key: String, hasStorePurchase: Boolean, querySucceeded: Boolean,expectedEpoch:String?=sessions.current?.epoch) = guarded { session ->
+        if(expectedEpoch==null||session.epoch!=expectedEpoch)return@guarded
         val record = current(key, session) ?: return@guarded
         if (record.stage != PaymentStage.CLOSED || record.initialized?.channelType != "official" ||
             record.locallyReleased || !querySucceeded || hasStorePurchase || record.orderId == null) return@guarded
@@ -583,8 +748,9 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
         owner(session)
         if (status.orderId != record.orderId) return@guarded
         val present = mutable.value.record == null || mutable.value.record?.key == key
-        if (status.status == "pending") save(record.copy(officialCheckoutReleased = true, error = null), session, false, present)
-        else if (status.status == "paid") query(record, session, false, present)
+        if (status.status == "pending") save(record.copy(officialCheckoutReleased = true, error = null,
+            officialResultUnconfirmed=false,officialPurchasePending=false,officialLaunchRequiresUserAction=false), session, false, present)
+        else if (status.status == "paid") query(record, session, false, present,knownStatus=status)
     }
 
     suspend fun officialQuote(key: String, price: Double?, currency: String?) = guarded { session ->
@@ -632,6 +798,33 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             next?.let {
                 mutable.value = PaymentViewState(session.epoch, it.copy(source = "restored"))
             } ?: run { mutable.value = PaymentViewState(session.epoch) }
+        }
+    }
+}
+
+
+/** Null means the Play query was not proven successful; an explicit successful empty list is positive evidence. */
+fun closedOfficialReleaseEvidence(purchases:List<yumo.achat.core.billing.BillingPurchase>?,sku:String):Boolean {
+    if(purchases==null||sku.isBlank())return false
+    return purchases.all { purchase ->
+        purchase.productType==yumo.achat.core.billing.BillingProductType.IN_APP && purchase.productId.isNotBlank() &&
+            purchase.purchaseState!=yumo.achat.core.billing.PurchaseState.UNSPECIFIED &&
+            !(purchase.productId==sku&&purchase.purchaseState in setOf(
+                yumo.achat.core.billing.PurchaseState.PENDING,yumo.achat.core.billing.PurchaseState.PURCHASED))
+    }
+}
+
+/** A fresh successful Play INAPP query, with no token or payload logging. null is unknown. */
+fun interface OfficialClosureProbe { suspend fun purchases():List<yumo.achat.core.billing.BillingPurchase>? }
+
+@dagger.Module
+@dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
+object OfficialClosureProbeModule {
+    @dagger.Provides @javax.inject.Singleton
+    fun provideOfficialClosureProbe(manager:yumo.achat.core.billing.BillingManager):OfficialClosureProbe = OfficialClosureProbe {
+        if(!manager.connect().isSuccess)null else {
+            val result=manager.queryPurchases(yumo.achat.core.billing.BillingProductType.IN_APP,emitRecoveryEvents=false)
+            result.data?.takeIf{result.isSuccess}
         }
     }
 }

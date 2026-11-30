@@ -26,8 +26,8 @@ class BusinessPaymentOrderFactoryTest {
             return ApiResponse(0, data = CreatedOrder("business-order", body.productId, "pending", account, profile))
         }
         override suspend fun products(type: String, platform: String, location: String): ApiResponse<ProductsResponse> = error("unexpected products")
-        override suspend fun currencies(): ApiResponse<CurrencyResponse> = error("unexpected currencies")
-        override suspend fun transactions(page: Int, pageSize: Int): ApiResponse<TransactionsResponse> = error("unexpected transactions")
+        override suspend fun currencies(session: yumo.achat.core.auth.Session): ApiResponse<CurrencyResponse> = error("unexpected currencies")
+        override suspend fun transactions(page: Int, pageSize: Int, session: yumo.achat.core.auth.Session): ApiResponse<TransactionsResponse> = error("unexpected transactions")
     }
     private class Legacy : PaymentRepository {
         var request: Triple<String, String, Session>? = null

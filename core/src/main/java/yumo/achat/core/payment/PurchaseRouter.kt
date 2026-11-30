@@ -39,13 +39,25 @@ class PurchaseRouter @Inject constructor(private val dispatcher: PurchaseFlowDis
     private val purchases: CoinPurchaseController, private val sessions: SessionCoordinator, private val events: EventTracker) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val failures = merge(payments.engine.failureEvents, legacy.failureEvents)
+    val busy = dispatcher.busy
+    suspend fun withPurchaseAdmission(action:suspend ()->Unit) = dispatcher.resumeOwnedOrder(action)
+    suspend fun retryPaymentAwait(key:String,readOnly:Boolean=false) {
+        val epoch=sessions.current?.epoch?:return
+        dispatcher.resumeOwnedOrder {
+            if(sessions.current?.epoch!=epoch)return@resumeOwnedOrder
+            if(readOnly)payments.checkAwait(key)else payments.retryAwait(key)
+        }
+    }
 
-    fun buy(activity: Activity, product: CoinProduct, source: String) {
+    fun buy(activity: Activity, product: CoinProduct, source: String, isPresentationValid: () -> Boolean = { true }) {
+        if (!isPresentationValid()) return
         val session = sessions.current ?: return
-        if (payments.state.value.busy || payments.state.value.checkoutVisible ||
-            payments.state.value.record?.stage == PaymentStage.OFFICIAL_READY ||
-            blocksTopUpPurchase(purchases.state.value, payments.state.value, session.userId)
-        ) return
+        val payment=payments.state.value.takeIf { it.epoch==session.epoch && (it.record==null||it.record.userId==session.userId) }
+            ?: PaymentViewState(epoch=session.epoch)
+        val purchase=purchases.state.value.takeIf{it.epoch==session.epoch}?:CoinPurchaseState(epoch=session.epoch)
+        if (busy.value || payment.busy || payment.checkoutVisible ||
+            (payment.record?.let { it.stage==PaymentStage.OFFICIAL_READY && !it.officialLaunchRequiresUserAction }==true && isPresentationValid()) ||
+            blocksTopUpPurchase(purchase,payment,session.userId)) return
         val values = buildMap {
             put("package_id", product.id); put("entry_source", source)
             put("af_success", "false")
@@ -53,16 +65,31 @@ class PurchaseRouter @Inject constructor(private val dispatcher: PurchaseFlowDis
             product.playProductId?.takeIf { it.isNotBlank() }?.let { put("af_content_id", it) }
             product.coins?.let { put("diamond_amount", it) }; put("bonus_amount", product.displayBonus)
         }
-        events.track("click_package", values + paymentRechargeProperties(values, session.userId), session.userId)
         val epoch = session.epoch
-        scope.launch {
-            if (sessions.current?.epoch != epoch || activity.isFinishing || activity.isDestroyed) return@launch
-            dispatcher.dispatch(service = { service.buy(product, source) }, legacy = { legacy.buy(activity, product, source) })
+        suspend fun executeCurrent(action:suspend ()->Unit) {
+            if(!isPresentationValid()||sessions.current?.epoch!=epoch||activity.isFinishing||activity.isDestroyed)return
+            events.track("click_package", values + paymentRechargeProperties(values, session.userId), session.userId)
+            action()
+        }
+        dispatcher.dispatch(scope,
+            service={executeCurrent { service.buy(product,source) }},
+            legacy={executeCurrent { legacy.buy(activity,product,source,isPresentationValid) }})
+    }
+
+    /** A fresh explicit click may continue the original READY order; no new order is created. */
+    suspend fun resumeOfficialPaymentAwait(activity:Activity,key:String,epoch:String,isPresentationValid:()->Boolean) {
+        dispatcher.resumeOwnedOrder {
+            if(sessions.current?.epoch!=epoch||!isPresentationValid())return@resumeOwnedOrder
+            val saved=payments.state.value
+            val record=saved.record?:return@resumeOwnedOrder
+            if(saved.epoch!=epoch||record.userId!=sessions.current?.userId||record.key!=key||record.stage!=PaymentStage.OFFICIAL_READY)return@resumeOwnedOrder
+            payments.engine.retry(key)
+            if(sessions.current?.epoch==epoch&&isPresentationValid())service.launchOfficial(activity,key,epoch,isPresentationValid)
         }
     }
 
-    suspend fun launchOfficial(activity: Activity, key: String, epoch: String) =
-        dispatcher.resumeOwnedOrder { service.launchOfficial(activity, key, epoch) }
+    suspend fun launchOfficial(activity: Activity, key: String, epoch: String, isPresentationValid: () -> Boolean = { true }) =
+        dispatcher.resumeOwnedOrder { service.launchOfficial(activity, key, epoch, isPresentationValid) }
 
     /** Play 恢复事件只让新流程查单，不能提前消费旧流程的真实到账通知。 */
     suspend fun recoveredPurchase(orderId: String?) {
@@ -89,7 +116,7 @@ class PurchaseRouter @Inject constructor(private val dispatcher: PurchaseFlowDis
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) {
             // 无法确认归属时只刷新钱包，不把新流程通知误判为旧流程到账。
-            payments.refreshWallet()
+            payments.refreshWallet(session)
             RechargeNotificationRoute.Unknown
         }
     }
