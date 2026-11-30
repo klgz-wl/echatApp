@@ -54,3 +54,5 @@
 
 ### Start private live quote sheet
 - User-provided Figma `xM4rdNb4EXGpDqBIFe1VMo`, frame `1660:741`: `ic_live_quote_record`, `ic_live_quote_bolt`, `ic_live_quote_star` preserve exported SVG geometry as Android vectors. Reuses the matching room close control. Real avatar, rating, and quote replace prototype examples; the informational card uses billing rules when no real activity list is available. No claim of unlimited free gifts is introduced. Source design rights apply.
+
+- Zorv Pro launcher: user-supplied 512 × 512 PNG with corner Pro ribbon, retained as `app/src/pro/res/drawable-nodpi/zorv_pro_logo.png`; density-specific launcher and foreground images are derived only for Pro. Full artwork is inset into the adaptive safe area, preserving the Pro ribbon across launcher masks. Ownership follows the supplied artwork; original Zorv assets are unchanged.
