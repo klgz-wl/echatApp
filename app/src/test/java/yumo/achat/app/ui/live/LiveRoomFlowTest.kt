@@ -88,6 +88,27 @@ class LiveRoomFlowTest {
    assertEquals("Bob",room.state.messages.single().name)
   }finally{scope.cancel()}
  }
+ @Test fun insufficientKnownBalanceOpensRechargeWithoutConfirmingPrivate()=runBlocking {
+  val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+  try {
+   val backend=Backend();val room=controller(backend,scope);room.enter();room.openQuote(0);delay(20)
+   assertTrue(room.state.requiresRecharge);assertNull(room.state.quote)
+   assertEquals(LiveRoomPhase.PUBLIC,room.state.phase)
+   assertFalse(backend.calls.any{it.first.endsWith("/intents")})
+   room.rechargeDismissed();assertFalse(room.state.requiresRecharge)
+   assertEquals(LiveRoomPhase.PUBLIC,room.state.phase)
+  }finally{scope.cancel()}
+ }
+ @Test fun insufficientServerResponseOpensRechargeWithoutIntermediateError()=runBlocking {
+  val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+  try {
+   val backend=Backend();val room=controller(backend,scope);room.enter();room.openQuote();
+   backend.intentFailure=LiveServiceException("INSUFFICIENT_BALANCE",402)
+   room.confirmPrivate();delay(20)
+   assertTrue(room.state.requiresRecharge);assertNull(room.state.error)
+   assertEquals(LiveRoomPhase.WAITING_FUNDS,room.state.phase)
+  }finally{scope.cancel()}
+ }
  @Test fun acceptedCommentSignalsBeforeSnapshotAndFailureDoesNotSignal()=runBlocking {
   val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
   try {

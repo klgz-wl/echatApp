@@ -8,6 +8,15 @@ import kotlinx.coroutines.runBlocking
 import yumo.achat.core.backend.VisualGenerationTask
 
 class GenerationBalanceTest {
+    @Test
+    fun `live precheck requires a successful balance snapshot even after loading completes`() {
+        assertEquals(null, AchatBackendUiState(isLoading = false).liveAvailableBalance())
+        val loaded = applyCurrencyBalanceSnapshot(AchatBackendUiState(), TopUpUiState(), 0)
+        assertEquals(0L, loaded.backendState.liveAvailableBalance())
+        val unknown = applyCurrencyBalanceSnapshot(AchatBackendUiState(), TopUpUiState(), 0, balanceKnown = false)
+        assertEquals(null, unknown.backendState.liveAvailableBalance())
+    }
+
     @Test fun `catalog binding changes require a new generation operation identity`() {
         val context = yumo.achat.core.backend.HomeCatalogContext("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", 1)
         val first = nextGenerationSubmissionKey(null, "template", "fast", "photo", context) { "first" }

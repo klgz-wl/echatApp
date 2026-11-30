@@ -154,38 +154,6 @@ private fun LiveIcon(icon:Int,label:Int,onClick:()->Unit,modifier:Modifier=Modif
 
 internal data class LiveRechargeProductUi(val id:String,val credits:Long,val bonus:Long=0,val priceText:String)
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun LiveRechargeSheet(products:List<LiveRechargeProductUi>,selectedId:String?,loading:Boolean,busy:Boolean,error:String?,status:String?,onSelect:(String)->Unit,onBuy:()->Unit,onClose:()->Unit,onRetry:()->Unit,selectionLocked:Boolean=false,checkStatus:Boolean=false) {
- ModalBottomSheet(onDismissRequest=onClose,containerColor=AchatSurface) {
-  Column(Modifier.fillMaxWidth().padding(24.dp).navigationBarsPadding(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-   Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
-    Text(stringResource(R.string.live_recharge_title),color=Color.White,fontSize=24.sp,fontWeight=FontWeight.Bold)
-    LiveIcon(R.drawable.ic_drama_episode_close,R.string.live_close,onClose)
-   }
-   Text(stringResource(R.string.live_recharge_body),color=Color.LightGray,fontSize=12.sp)
-   if(loading||busy)CircularProgressIndicator(color=AchatCyan)
-   error?.let{Text(it,color=Color.White);TextButton(onClick=onRetry,enabled=!busy){Text(stringResource(R.string.live_retry))}}
-   status?.let{Text(it,color=AchatCyan)}
-   if(!loading&&error==null&&products.isEmpty())Text(stringResource(R.string.live_products_empty),color=Color.LightGray)
-   LazyColumn(Modifier.heightIn(max=360.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-    items(products,key={it.id}){ product ->
-     val selected=product.id==selectedId
-     Surface(onClick={onSelect(product.id)},enabled=!busy&&!loading&&!selectionLocked,color=if(selected)AchatCyan.copy(alpha=.12f)else Color(0xFF111626),shape=RoundedCornerShape(16.dp),modifier=Modifier.border(1.dp,if(selected)AchatCyan else Color.White.copy(alpha=.12f),RoundedCornerShape(16.dp))) {
-      Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-       Text(stringResource(R.string.live_price,product.credits),Modifier.weight(1f),color=Color.White,fontSize=20.sp,fontWeight=FontWeight.Bold)
-       if(product.bonus>0)Text(stringResource(R.string.live_bonus,product.bonus),color=AchatCyan,fontSize=11.sp)
-       Text(product.priceText,color=if(selected)AchatCyan else Color.White,fontSize=18.sp,fontWeight=FontWeight.Bold)
-      }
-     }
-    }
-   }
-   LivePrimary(if(checkStatus)R.string.top_up_check_payment_status else R.string.live_buy,onBuy,Modifier.fillMaxWidth(),!busy&&(checkStatus||(!loading&&error==null&&products.any{it.id==selectedId})))
-  }
- }
-}
-
-
 @Composable
 internal fun LivePrivateUnavailableDialog(onClose:()->Unit) {
  Dialog(onDismissRequest=onClose) {

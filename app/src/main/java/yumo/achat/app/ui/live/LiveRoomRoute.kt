@@ -14,7 +14,7 @@ import yumo.achat.app.R
 import yumo.achat.app.ui.report.*
 
 @Composable
-internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRecharge:()->Unit,rechargeVisible:Boolean,rating:String?=null,ratingCount:Long?=null) {
+internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRecharge:()->Unit,rechargeVisible:Boolean,rating:String?=null,ratingCount:Long?=null,availableBalance:Long?=null) {
     val state=controller.state
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var showReport by remember(controller){mutableStateOf(false)}
@@ -52,16 +52,16 @@ internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRech
             state.messages.map{LiveMessageUi(it.id,it.name,it.text,gift=it.gift,giftIcon=it.giftIcon)},state.busy,visibleError,state.commentSentSerial,state.lastSentComment),
         onClose=::closeRoom,onMute=controller::toggleMute,onReport={showReport=true},
         onTip={controller.openGifts(false)},
-        onPrivate=controller::openQuote,onActions={controller.openGifts(true)},
+        onPrivate={controller.openQuote(availableBalance)},onActions={controller.openGifts(true)},
         onSend=controller::sendComment,onRetry=controller::retry,
         media={NativeLiveMedia(state.media,state.muted,controller::mediaStarted,controller::mediaEnded,controller::mediaFailed,Modifier.fillMaxSize(),blurSwitch=state.media?.blurSwitch==true,onPosition=controller::mediaPosition)},
     )
     if(state.giftPanelVisible&&!rechargeVisible)LiveGiftSheet(
         state.gifts.map{LiveGiftUi(it.id,it.name,it.price,it.icon,it.scope=="private")},state.busy,state.busy,visibleError,
-        onGift={gift->if(gift.privateOnly&&!state.privateActive){controller.dismissGifts();controller.openQuote()}else controller.sendGift(gift.id)},
+        onGift={gift->if(gift.privateOnly&&!state.privateActive){controller.dismissGifts();controller.openQuote(availableBalance)}else controller.sendGift(gift.id)},
         onClose=controller::dismissGifts,onRetry={controller.openGifts(state.privateActive)},
     )
-    if(state.phase in setOf(LiveRoomPhase.QUOTE,LiveRoomPhase.CONFIRMING)&&!rechargeVisible) {
+    if(state.phase in setOf(LiveRoomPhase.QUOTE,LiveRoomPhase.CONFIRMING)&&!rechargeVisible&&!state.requiresRecharge) {
         LiveQuoteSheet(state.quote?.let{LiveQuoteUi(state.name,state.avatarUrl,it.minutePrice,it.initialMinutes,it.total,rating,ratingCount)},
             state.quote==null,state.busy,visibleError,controller::confirmPrivate,
             onClose={if(state.phase==LiveRoomPhase.QUOTE)controller.dismissQuote()else controller.cancelPrivate()},onRetry=controller::retry)

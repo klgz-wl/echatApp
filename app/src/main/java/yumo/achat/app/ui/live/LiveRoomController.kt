@@ -240,7 +240,7 @@ internal class LiveRoomController(
  fun openGifts(private:Boolean=false){state=state.copy(giftPanelVisible=true);runAction{val scopeName=if(private)"private" else "public";val data=req("GET","/visual-live/personas/${path(personaId)}/gifts?scope=$scopeName");val rows=parseGifts(data,scopeName).toMutableList();if(!private){try{rows+=parseGifts(req("GET","/visual-live/personas/${path(personaId)}/gifts?scope=private"),"private")}catch(c:CancellationException){throw c}catch(_:Exception){}}
  rememberGiftIcons(rows);state=state.copy(gifts=rows)}}
  private fun parseGifts(data:JSONObject,scopeName:String):List<LiveGiftRow> =LiveParsers.gifts(data,scopeName).map{LiveGiftRow(it.id,it.name,it.price,it.scope,it.icon)}
- fun openQuote(){
+ fun openQuote(availableBalance:Long?=null){
   if(privateUnavailableKnown&&valid()){
    state=state.copy(privateUnavailableNotice=true,giftPanelVisible=false,gifts=emptyList(),quote=null,error=null)
    return
@@ -252,8 +252,12 @@ internal class LiveRoomController(
   confirmBody=null;confirmationAttempted=false;intentId=null;privatePageAuthorized=false
   store.remove("$opPrefix:confirm-state")
   val data=req("POST","/visual-live/private/quotes",JSONObject().put("persona_id",personaId))
+  currentCoroutineContext().ensureActive();if(!valid())return@runAction
   val quote=LiveParsers.quote(data);require(quote.initialMinutes==3)
-  quoteRaw=data;state=state.copy(quote=LiveQuoteState(quote.quoteId,quote.minutePrice,quote.initialMinutes,quote.total,quote.expiresAt),phase=LiveRoomPhase.QUOTE)
+  quoteRaw=data
+  if(availableBalance!=null && availableBalance>=0 && availableBalance<quote.total){
+   state=state.copy(quote=null,phase=LiveRoomPhase.PUBLIC,requiresRecharge=true,error=null)
+  }else state=state.copy(quote=LiveQuoteState(quote.quoteId,quote.minutePrice,quote.initialMinutes,quote.total,quote.expiresAt),phase=LiveRoomPhase.QUOTE,requiresRecharge=false)
  }}
  fun dismissQuote(){if(confirmBody==null)state=state.copy(quote=null,phase=LiveRoomPhase.PUBLIC)}
  fun confirmPrivate(){privatePageAuthorized=true;runAction{if(confirmBody==null){
@@ -283,6 +287,10 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
     if(adoptPrivateUnavailable(body))return
    }
    store.save("$opPrefix:confirm-state",JSONObject().put("key",body.getString("idempotency_key")).put("status","unknown").toString())
+   if((e.httpStatus==402||e.code=="INSUFFICIENT_BALANCE")&&e.httpStatus!=408&&e.httpStatus<500){
+    if(valid()&&privatePageAuthorized&&mode==privateMode)state=state.copy(phase=LiveRoomPhase.WAITING_FUNDS,requiresRecharge=true,error=null)
+    return
+   }
    throw e
   }
   LiveParsers.intent(data);intentId=data.getString("intent_id");store.save("$opPrefix:intent",intentId!!)

@@ -324,7 +324,10 @@ internal data class AchatBackendUiState(
     val imagePaginationErrorMessage: String? = null,
     val videoCategories: List<VisualCategory> = emptyList(),
     val imageCategories: List<VisualCategory> = emptyList(),
+    val diamondBalanceKnown: Boolean = false,
 )
+
+internal fun AchatBackendUiState.liveAvailableBalance(): Long? = diamondBalance.toLong().takeIf { diamondBalanceKnown }
 
 internal fun AchatBackendUiState.templateCategories(section: TemplateSection): List<VisualCategory> =
     if (section == TemplateSection.Video) videoCategories else imageCategories
@@ -434,8 +437,9 @@ internal fun applyCurrencyBalanceSnapshot(
     backendState: AchatBackendUiState,
     topUpState: TopUpUiState,
     diamondBalance: Int,
+    balanceKnown: Boolean = true,
 ): CurrencyBalanceSnapshot = CurrencyBalanceSnapshot(
-    backendState = backendState.copy(diamondBalance = diamondBalance),
+    backendState = backendState.copy(diamondBalance = diamondBalance, diamondBalanceKnown = balanceKnown),
     topUpState = topUpState.copy(diamondBalance = diamondBalance),
 )
 
@@ -901,7 +905,7 @@ private fun ImageToVideoHomeScreen(
         catch (_: Exception) { refreshComplete = false }
         try {
             val currency = repository.userCurrencySnapshot()
-            if (ownsSession()) backendState = backendState.copy(diamondBalance = currency.diamondBalance)
+            if (ownsSession()) backendState = backendState.copy(diamondBalance = currency.diamondBalance, diamondBalanceKnown = true)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { refreshComplete = false }
         if (ownsSession()) {
@@ -1586,6 +1590,7 @@ private fun ImageToVideoHomeScreen(
             ).copy(
                 isLoading = false,
                 diamondBalance = homeData.currency?.diamondBalance ?: backendState.diamondBalance,
+                diamondBalanceKnown = homeData.currency != null || backendState.diamondBalanceKnown,
                 videoTemplates = if (applyStartupVideo) homeData.videoTemplates else backendState.videoTemplates,
                 imageTemplates = if (applyStartupImage) homeData.imageTemplates else backendState.imageTemplates,
                 videoTemplatePage = if (applyStartupVideo) homeData.videoTemplatePage else backendState.videoTemplatePage,
@@ -1717,6 +1722,8 @@ private fun ImageToVideoHomeScreen(
                     diamondBalance = catalogBalance,
                 ),
                 diamondBalance = catalogBalance,
+                // Catalog parsing defaults a missing balance to zero; only currency snapshots prove it.
+                balanceKnown = false,
             )
             backendState = updated.backendState
             topUpState = updated.topUpState
@@ -2188,7 +2195,8 @@ private fun ImageToVideoHomeScreen(
                     }
                 }
             }, rechargeVisible = liveSheetId != null, rating = liveViewModel.selectedPersona?.rating?.toString(),
-                ratingCount = liveViewModel.selectedPersona?.ratingCount)
+                ratingCount = liveViewModel.selectedPersona?.ratingCount,
+                availableBalance = backendState.liveAvailableBalance())
         }
         if (liveSheetId != null && liveViewModel.room != null) {
             val controller = liveViewModel.room!!
