@@ -51,3 +51,6 @@
 ### Live room prototype controls
 - Source: user-provided Figma `xM4rdNb4EXGpDqBIFe1VMo`, frame `1659:2` (live room).
 - `ic_live_room_{send,lock,report,sound,close}.xml`: exact exported SVG path geometry converted to Android vector drawables; no runtime Figma URLs. Prototype portrait, example audience and chat content are not bundled; media and room data remain service-backed. Use is subject to the source design's release rights.
+
+### Start private live quote sheet
+- User-provided Figma `xM4rdNb4EXGpDqBIFe1VMo`, frame `1660:741`: `ic_live_quote_record`, `ic_live_quote_bolt`, `ic_live_quote_star` preserve exported SVG geometry as Android vectors. Reuses the matching room close control. Real avatar, rating, and quote replace prototype examples; the informational card uses billing rules when no real activity list is available. No claim of unlimited free gifts is introduced. Source design rights apply.

@@ -52,4 +52,10 @@
     <string name="live_request_error">Unable to complete this request. Please try again.</string>
 <string name="live_private_unavailable">This streamer has not enabled private live rooms.</string>
 <string name="live_comment_viewer">Viewer</string>
+<string name="live_quote_recording">You get recording of your show</string>
+<string name="live_quote_activities">PRIVATE SHOW ACTIVITIES</string>
+<string name="live_quote_billing">PRIVATE SHOW BILLING</string>
+<string name="live_quote_more">Show more</string>
+<string name="live_quote_less">Show less</string>
+<string name="live_quote_privacy">The model will be able to chat only with you and give you 100% attention. Nobody can see your chat. Both you and the model can end the show at any time.</string>
 </resources>

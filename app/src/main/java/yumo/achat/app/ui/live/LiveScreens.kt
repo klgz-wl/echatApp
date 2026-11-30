@@ -37,7 +37,7 @@ internal data class LivePersonaUi(val id:String,val name:String,val avatarUrl:St
 internal data class LiveCategoryUi(val id:String,val name:String)
 internal data class LiveGiftUi(val id:String,val name:String,val price:Long,val icon:String?=null,val privateOnly:Boolean=false,val available:Boolean=true)
 internal data class LiveMessageUi(val id:String,val name:String,val text:String,val own:Boolean=false,val gift:Boolean=false)
-internal data class LiveQuoteUi(val name:String,val avatarUrl:String?,val minutePrice:Long,val initialMinutes:Int,val total:Long,val rating:String?=null,val ratingCount:Long?=null)
+internal data class LiveQuoteUi(val name:String,val avatarUrl:String?,val minutePrice:Long,val initialMinutes:Int,val total:Long,val rating:String?=null,val ratingCount:Long?=null,val activities:List<String> = emptyList())
 internal data class LiveRoomUi(val name:String,val avatarUrl:String?=null,val audience:Long?=null,val privateRoom:Boolean=false,val ready:Boolean=false,val elapsedSeconds:Long=0,val muted:Boolean=false,val messages:List<LiveMessageUi> = emptyList(),val busy:Boolean=false,val error:String?=null,val commentSentSerial:Long=0,val lastSentComment:String?=null)
 internal fun liveElapsedText(seconds:Long):String = "%02d:%02d".format(java.util.Locale.ROOT,seconds.coerceAtLeast(0)/60,seconds.coerceAtLeast(0)%60)
 internal fun liveGiftEnabled(available:Boolean,busy:Boolean)=available && !busy
@@ -101,30 +101,6 @@ internal fun LiveGiftSheet(gifts:List<LiveGiftUi>,loading:Boolean,busy:Boolean,e
     }
    }
    if(busy) Text(stringResource(R.string.live_sending),color=AchatCyan)
-  }
- }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun LiveQuoteSheet(quote:LiveQuoteUi?,loading:Boolean,busy:Boolean,error:String?,onStart:()->Unit,onClose:()->Unit,onRetry:()->Unit) {
- ModalBottomSheet(onDismissRequest=onClose,containerColor=AchatSurface) {
-  Column(Modifier.fillMaxWidth().padding(24.dp).navigationBarsPadding(),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-   Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text(stringResource(R.string.live_quote_title),color=Color.White,fontSize=18.sp,fontWeight=FontWeight.Bold);LiveIcon(R.drawable.ic_drama_episode_close,R.string.live_close,onClose)}
-   if(loading||busy) CircularProgressIndicator(color=AchatCyan)
-   error?.let {Text(it,color=Color.White);TextButton(onClick=onRetry,enabled=!busy){Text(stringResource(R.string.live_retry))}}
-   quote?.let {
-    Row(verticalAlignment=Alignment.CenterVertically) {
-     AsyncImage(it.avatarUrl,it.name,Modifier.size(52.dp).clip(CircleShape),contentScale=ContentScale.Crop)
-     Column(Modifier.padding(start=12.dp)) {
-      Text(it.name,color=Color.White,fontWeight=FontWeight.Bold,fontSize=18.sp)
-      if(it.rating!=null&&it.ratingCount!=null)Text(stringResource(R.string.live_rating,it.rating,it.ratingCount),color=Color.LightGray,fontSize=12.sp)
-     }
-    }
-    Button(onClick=onStart,enabled=!loading&&!busy&&error==null,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(containerColor=AchatPink),shape=CircleShape){Text(stringResource(R.string.live_quote_start,it.minutePrice))}
-    Text(stringResource(R.string.live_initial,it.initialMinutes,it.total),color=Color.LightGray,fontSize=12.sp)
-    Text(stringResource(R.string.live_quote_explanation),color=Color.LightGray,fontSize=12.sp)
-   }
   }
  }
 }

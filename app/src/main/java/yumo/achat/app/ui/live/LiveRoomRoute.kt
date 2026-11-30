@@ -14,7 +14,7 @@ import yumo.achat.app.R
 import yumo.achat.app.ui.report.*
 
 @Composable
-internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRecharge:()->Unit,rechargeVisible:Boolean) {
+internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRecharge:()->Unit,rechargeVisible:Boolean,rating:String?=null,ratingCount:Long?=null) {
     val state=controller.state
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var showReport by remember(controller){mutableStateOf(false)}
@@ -62,7 +62,7 @@ internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRech
         onClose=controller::dismissGifts,onRetry={controller.openGifts(state.privateActive)},
     )
     if(state.phase in setOf(LiveRoomPhase.QUOTE,LiveRoomPhase.CONFIRMING)&&!rechargeVisible) {
-        LiveQuoteSheet(state.quote?.let{LiveQuoteUi(state.name,state.avatarUrl,it.minutePrice,it.initialMinutes,it.total)},
+        LiveQuoteSheet(state.quote?.let{LiveQuoteUi(state.name,state.avatarUrl,it.minutePrice,it.initialMinutes,it.total,rating,ratingCount)},
             state.quote==null,state.busy,visibleError,controller::confirmPrivate,
             onClose={if(state.phase==LiveRoomPhase.QUOTE)controller.dismissQuote()else controller.cancelPrivate()},onRetry=controller::retry)
     }

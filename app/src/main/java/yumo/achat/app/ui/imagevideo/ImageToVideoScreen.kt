@@ -2187,7 +2187,8 @@ private fun ImageToVideoHomeScreen(
                         liveSheetId == sheet && liveViewModel.room === controller
                     }
                 }
-            }, rechargeVisible = liveSheetId != null)
+            }, rechargeVisible = liveSheetId != null, rating = liveViewModel.selectedPersona?.rating?.toString(),
+                ratingCount = liveViewModel.selectedPersona?.ratingCount)
         }
         if (liveSheetId != null && liveViewModel.room != null) {
             val controller = liveViewModel.room!!
