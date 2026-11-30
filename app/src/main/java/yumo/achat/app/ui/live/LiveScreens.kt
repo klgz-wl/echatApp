@@ -36,7 +36,7 @@ import yumo.achat.app.ui.imagevideo.ZorvBrandHeader
 internal data class LivePersonaUi(val id:String,val name:String,val avatarUrl:String?=null,val description:String?=null,val badge:String?=null)
 internal data class LiveCategoryUi(val id:String,val name:String)
 internal data class LiveGiftUi(val id:String,val name:String,val price:Long,val icon:String?=null,val privateOnly:Boolean=false,val available:Boolean=true)
-internal data class LiveMessageUi(val id:String,val name:String,val text:String,val own:Boolean=false,val gift:Boolean=false)
+internal data class LiveMessageUi(val id:String,val name:String,val text:String,val own:Boolean=false,val gift:Boolean=false,val giftIcon:String?=null)
 internal data class LiveQuoteUi(val name:String,val avatarUrl:String?,val minutePrice:Long,val initialMinutes:Int,val total:Long,val rating:String?=null,val ratingCount:Long?=null,val activities:List<String> = emptyList())
 internal data class LiveRoomUi(val name:String,val avatarUrl:String?=null,val audience:Long?=null,val privateRoom:Boolean=false,val ready:Boolean=false,val elapsedSeconds:Long=0,val muted:Boolean=false,val messages:List<LiveMessageUi> = emptyList(),val busy:Boolean=false,val error:String?=null,val commentSentSerial:Long=0,val lastSentComment:String?=null)
 internal fun liveElapsedText(seconds:Long):String = "%02d:%02d".format(java.util.Locale.ROOT,seconds.coerceAtLeast(0)/60,seconds.coerceAtLeast(0)%60)

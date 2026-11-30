@@ -18,7 +18,7 @@ import java.util.UUID
 
 internal enum class LiveRoomPhase { LOADING, PUBLIC, QUOTE, CONFIRMING, WAITING_FUNDS, SWITCHING, PRIVATE, ENDING, ENDED, ERROR }
 internal data class LiveMediaTarget(val url:String,val version:Long,val instanceId:String?=null,val deadline:Long=Long.MAX_VALUE,val assetId:String="",val startDeadline:Long=Long.MAX_VALUE,val blurSwitch:Boolean=false,val startPositionMillis:Long=0)
-internal data class LiveChatMessage(val id:String,val name:String,val text:String)
+internal data class LiveChatMessage(val id:String,val name:String,val text:String,val gift:Boolean=false,val giftId:String?=null,val giftScope:String?=null,val giftIcon:String?=null)
 internal data class LiveGiftRow(val id:String,val name:String,val price:Long,val scope:String,val icon:String?)
 internal data class LiveQuoteState(val id:String,val minutePrice:Long,val initialMinutes:Int,val total:Long,val expiresAt:String)
 internal data class LiveRoomState(
@@ -140,9 +140,16 @@ internal class LiveRoomController(
    for(i in 0 until events.length()){val e=events.getJSONObject(i);require(e.getString("room_id")==roomId&&e.getInt("payload_version")==1);require(e.getLong("seq")>previous&&e.getLong("seq")<=next);val payload=e.optJSONObject("payload")?:continue;val session=payload.optString("session_id");if(state.privateActive&&session!=state.sessionId)continue;if(!state.privateActive&&session.isNotBlank())continue
     val kind=e.optString("kind");if(kind=="private_ended"&&session==state.sessionId){requestPrivateStop();return}
     if(kind=="gift_play"&&e.optString("audience")=="owner"&&session==state.sessionId){val event=e.getString("event_id");pendingGiftEvents[event]=payload;if(event in requestedGifts)playGift(event,payload)}
-    val text=payload.optString("text").ifBlank{payload.optString("gift_name")};if(text.isNotBlank()){val id=e.getString("event_id");if(messages.none{it.id==id})messages+=LiveChatMessage(id,payload.optString(if(kind=="gift_notice")"sender_display_name" else "name").trim().ifBlank{payload.optString("nickname").trim()},text)}
+    val text=payload.optString("text").ifBlank{payload.optString("gift_name")};if(text.isNotBlank()){val id=e.getString("event_id");if(messages.none{it.id==id})messages+=LiveChatMessage(id,payload.optString(if(kind=="gift_notice")"sender_display_name" else "name").trim().ifBlank{payload.optString("nickname").trim()},text,gift=kind=="gift_notice",giftId=payload.optString("gift_id").takeIf{kind=="gift_notice"&&it.isNotBlank()},giftScope=if(kind=="gift_notice")if(session.isBlank())"public"else"private" else null,giftIcon=if(kind=="gift_notice")giftIcons[(if(session.isBlank())"public"else"private") to payload.optString("gift_id")]else null)}
    };cursor=next;state=state.copy(messages=messages.takeLast(100),audience=data.optJSONObject("audience")?.optLong("display_count")?:state.audience)
   }while(events.length()==100)
+ }
+ private val giftIcons=mutableMapOf<Pair<String,String>,String?>()
+ private fun rememberGiftIcons(rows:List<LiveGiftRow>) {
+  rows.forEach { giftIcons[it.scope to it.id]=it.icon?.takeIf(String::isNotBlank) }
+  state=state.copy(messages=state.messages.map { message ->
+   if(message.gift && message.giftIcon==null) message.copy(giftIcon=giftIcons[message.giftScope to message.giftId]) else message
+  })
  }
  private val publicFacts=mutableMapOf<String,JSONObject>()
  private val publicFactSuccess=mutableSetOf<String>()
@@ -231,7 +238,7 @@ internal class LiveRoomController(
  private suspend fun playGift(event:String,payload:JSONObject){val mode=privateMode;val session=state.sessionId?:return;if(event !in requestedGifts||!privatePublication(session,mode))return;val key="$opPrefix:gift-instance:$event";val body=store.read(key)?.let(::JSONObject)?:JSONObject().put("asset_version_id",payload.getString("asset_version_id")).put("source","gift").put("client_instance_id",clientId).put("authorization_event_id",payload.getString("authorization_event_id")).put("idempotency_key",UUID.randomUUID().toString());store.save(key,body.toString());val instance=req("POST","/visual-live/private/sessions/${path(session)}/play-instances",body);require(LiveParsers.string(instance,"asset_version_id")==body.getString("asset_version_id"));LiveParsers.timestamp(LiveParsers.string(instance,"issued_at"));val media=req("GET","/visual-live/media/${path(instance.getString("media_grant"))}");val deadline=minOf(sessionDeadline,liveDeadline(elapsedMillis(),liveTimestamp(serverNow()),instance.getString("valid_until")),liveDeadline(elapsedMillis(),liveTimestamp(serverNow()),media.getString("expires_at")));val url=mediaPreparer?.prepare(media.getString("url"))?:return;if(!privatePublication(session,mode)||elapsedMillis()>=deadline)return;currentInstanceBody=body;currentPrivateGrant=instance.getString("media_grant");requestedGifts.remove(event);state=state.copy(media=LiveMediaTarget(url,++version,instance.getString("play_instance_id"),deadline,payload.getString("asset_version_id"),blurSwitch=true))
  }
  fun openGifts(private:Boolean=false){state=state.copy(giftPanelVisible=true);runAction{val scopeName=if(private)"private" else "public";val data=req("GET","/visual-live/personas/${path(personaId)}/gifts?scope=$scopeName");val rows=parseGifts(data,scopeName).toMutableList();if(!private){try{rows+=parseGifts(req("GET","/visual-live/personas/${path(personaId)}/gifts?scope=private"),"private")}catch(c:CancellationException){throw c}catch(_:Exception){}}
- state=state.copy(gifts=rows)}}
+ rememberGiftIcons(rows);state=state.copy(gifts=rows)}}
  private fun parseGifts(data:JSONObject,scopeName:String):List<LiveGiftRow> =LiveParsers.gifts(data,scopeName).map{LiveGiftRow(it.id,it.name,it.price,it.scope,it.icon)}
  fun openQuote(){
   if(privateUnavailableKnown&&valid()){
@@ -318,7 +325,7 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
     require(saved.getJSONObject("body").getString("gift_id")==id){"Retry the original unresolved gift first"}
    }
    val body=saved?.getJSONObject("body")?:JSONObject().put("gift_id",id).put("idempotency_key",UUID.randomUUID().toString()).apply{state.sessionId?.let{put("session_id",it)}}
-   val pending=saved?:JSONObject().put("visit",state.visitId).put("session",state.sessionId.orEmpty()).put("body",body).put("name",gift.name).put("price",gift.price)
+   val pending=saved?:JSONObject().put("visit",state.visitId).put("session",state.sessionId.orEmpty()).put("body",body).put("name",gift.name).put("price",gift.price).put("icon",gift.icon?:JSONObject.NULL)
    store.save(key,pending.toString())
    try{
     val data=req("POST","/visual-live/visits/${path(state.visitId!!)}/gifts",body)
@@ -326,6 +333,7 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
     store.save("$opPrefix:gift-receipt:${body.getString("idempotency_key")}",JSONObject(pending.toString()).put("response",data).toString())
     store.remove(key)
     if(!valid()||privateMode!=mode||state.sessionId!=originSession)return@runAction
+    giftIcons[gift.scope to body.getString("gift_id")]=pending.optString("icon").takeIf{it.isNotBlank()&&it!="null"}
     state=state.copy(gifts=emptyList(),giftPanelVisible=false,giftSuccessSerial=state.giftSuccessSerial+1)
     if(state.privateActive)requestedGifts+=data.getString("event_id")
     snapshot()

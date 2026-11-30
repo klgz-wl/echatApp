@@ -34,6 +34,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import coil.compose.SubcomposeAsyncImage
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import coil.compose.AsyncImage
 import yumo.achat.app.R
 import yumo.achat.app.ui.theme.*
@@ -166,14 +171,27 @@ private fun Modifier.roomGlass(shape: androidx.compose.ui.graphics.Shape, accent
 @Composable
 private fun RoomMessage(message: LiveMessageUi) {
     val accent = if (message.own) LiveRoomPurple else if (message.gift) LiveRoomPink else LiveRoomCyan
+    val icon = message.giftIcon?.takeIf { message.gift && it.isNotBlank() }
+    val fallback = stringResource(R.string.live_gift_icon)
+    val inline = if (icon == null) emptyMap() else mapOf("gift" to InlineTextContent(
+        Placeholder(28.sp, 28.sp, PlaceholderVerticalAlign.Center)) {
+        SubcomposeAsyncImage(model = icon, contentDescription = message.text,
+            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+            loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(fallback) } },
+            error = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(fallback) } })
+    })
     Text(buildAnnotatedString {
         withStyle(SpanStyle(color = if (message.own) LiveRoomPink else if (message.gift) LiveRoomMint else LiveRoomCyan, fontWeight = FontWeight.Bold)) {
             append(if (message.own) stringResource(R.string.live_you) else message.name.ifBlank { stringResource(R.string.live_comment_viewer) })
             append(": ")
         }
-        append(message.text)
+        if (icon != null) {
+            appendInlineContent("gift", fallback)
+            append(" ")
+            append(message.text)
+        } else append(if (message.gift) stringResource(R.string.live_gift_message, message.text) else message.text)
     }, Modifier.roomGlass(RoundedCornerShape(16.dp), accent).padding(horizontal = 14.dp, vertical = 8.dp),
-        color = Color(0xFFF1F5F9), fontSize = 13.5.sp, lineHeight = 18.5.sp)
+        color = Color(0xFFF1F5F9), fontSize = 13.5.sp, lineHeight = 18.5.sp, inlineContent = inline)
 }
 
 @Composable

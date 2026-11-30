@@ -58,4 +58,6 @@
 <string name="live_quote_more">Show more</string>
 <string name="live_quote_less">Show less</string>
 <string name="live_quote_privacy">The model will be able to chat only with you and give you 100% attention. Nobody can see your chat. Both you and the model can end the show at any time.</string>
+<string name="live_gift_message">🎁 %1$s</string>
+<string name="live_gift_icon">🎁</string>
 </resources>

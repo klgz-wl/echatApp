@@ -404,7 +404,13 @@ private fun HomeLiveResourceCard(item: HomeFeedItem, active: Boolean, playbackEn
         else AsyncImage(item.coverUrl,item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Transparent,Color(0xFF070613)))))
         Row(Modifier.fillMaxWidth().padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-            Text(stringResource(R.string.live_menu),color=Color.White,modifier=Modifier.background(Color.Black.copy(alpha=.3f),RoundedCornerShape(12.dp)).padding(8.dp))
+            Row(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = .2f))
+                .border(1.dp, Color.White.copy(alpha = .5f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(6.dp).background(Color(0xFFFF304B), CircleShape))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.live_menu), color = Color.White, fontSize = 12.sp)
+            }
             TemplateVipBadge(item.vip)
         }
         Row(Modifier.align(Alignment.BottomCenter).padding(horizontal=20.dp,vertical=40.dp).fillMaxWidth().height(54.dp)

@@ -35,7 +35,7 @@ class LiveRoomFlowTest {
     path.contains("/snapshot?")->{if(snapshotFailure)error("snapshot offline");JSONObject().put("next_seq",commentEvents.length()+1).put("events",JSONArray((0 until commentEvents.length()).map{commentEvents.getJSONObject(it)}.filter{it.getLong("seq")>path.substringAfter("after_seq=").toLong()})).put("routine_revision",0).put("routine_assets",JSONArray().put(asset(false)))}
     path.endsWith("/messages")->{if(messageFailure)error("send offline");snapshotFailure=true;JSONObject().put("message_id","sent-1")}
     path.contains("/action-queue?")->JSONObject().put("generation","123e4567-e89b-12d3-a456-426614174000").put("revision",0).put("prepare",JSONArray())
-    path.contains("/gifts?scope=")->{val scope=path.substringAfter("scope=");JSONObject().put("gifts",JSONArray().put(JSONObject().put("id",scope).put("name",scope).put("price",5).put("scope",scope)).apply{if(secondPublic&&scope=="public")put(JSONObject().put("id","public-b").put("name","B").put("price",99).put("scope","public"))})}
+    path.contains("/gifts?scope=")->{val scope=path.substringAfter("scope=");JSONObject().put("gifts",JSONArray().put(JSONObject().put("id",scope).put("name",scope).put("price",5).put("scope",scope).put("icon","https://media.example/$scope.png")).apply{if(secondPublic&&scope=="public")put(JSONObject().put("id","public-b").put("name","B").put("price",99).put("scope","public"))})}
     path.endsWith("/quotes")->JSONObject().put("quote_id","quote").put("revision",1).put("minute_price",5).put("initial_minutes",3).put("time_cost",15).put("gift_cost",0).put("total",15).put("expires_at","2030-01-01T00:00:00Z")
     path.endsWith("/intents")->{blockIntent?.await();intentFailure?.let{throw it};if(waiting)JSONObject().put("status","waiting_funds").put("intent_id","intent").put("expires_at","2030-01-01T00:00:00Z") else JSONObject().put("status","completed").put("intent_id","intent").put("expires_at","2030-01-01T00:00:00Z").put("session",session())}
     path.endsWith("/gifts")->{if(ignoreGiftCancellation)withContext(NonCancellable){blockGift?.await()}else blockGift?.await();if(giftUnknown)throw LiveServiceException("HTTP_503",503);if(insufficient)throw LiveServiceException("INSUFFICIENT_BALANCE",402);JSONObject().put("charge_id","charge").put("event_id","event")}
@@ -60,6 +60,32 @@ class LiveRoomFlowTest {
     .put(JSONObject().put("event_id","e2").put("room_id","room").put("seq",2).put("payload_version",1).put("kind","gift_notice").put("payload",JSONObject().put("sender_display_name","Bob").put("gift_name","Rose")))
    val room=controller(backend,scope);room.enter();delay(20)
    assertEquals(listOf("Alice","Bob"),room.state.messages.map{it.name})
+   assertFalse(room.state.messages.first().gift)
+   assertTrue(room.state.messages.last().gift)
+   assertEquals("Rose",room.state.messages.last().text)
+  }finally{scope.cancel()}
+ }
+ @Test fun purchasedGiftKeepsCatalogImageAfterGiftSheetCloses()=runBlocking {
+  val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+  try {
+   val backend=Backend();val room=controller(backend,scope);room.enter();room.openGifts();delay(20)
+   backend.commentEvents=JSONArray().put(JSONObject().put("event_id","gift-notice").put("room_id","room").put("seq",1).put("payload_version",1).put("kind","gift_notice").put("payload",JSONObject().put("gift_id","public").put("gift_name","Rose").put("sender_display_name","Bob")))
+   room.sendGift("public");delay(20)
+   assertTrue(room.state.gifts.isEmpty())
+   assertEquals("https://media.example/public.png",room.state.messages.single().giftIcon)
+   assertEquals("Rose",room.state.messages.single().text)
+  }finally{scope.cancel()}
+ }
+ @Test fun loadingCatalogFillsMissingGiftImageWithoutChangingText()=runBlocking {
+  val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+  try {
+   val backend=Backend()
+   backend.commentEvents=JSONArray().put(JSONObject().put("event_id","gift-notice").put("room_id","room").put("seq",1).put("payload_version",1).put("kind","gift_notice").put("payload",JSONObject().put("gift_id","public").put("gift_name","Rose").put("sender_display_name","Bob")))
+   val room=controller(backend,scope);room.enter();delay(20)
+   assertNull(room.state.messages.single().giftIcon)
+   room.openGifts();delay(20)
+   assertEquals("https://media.example/public.png",room.state.messages.single().giftIcon)
+   assertEquals("Bob",room.state.messages.single().name)
   }finally{scope.cancel()}
  }
  @Test fun acceptedCommentSignalsBeforeSnapshotAndFailureDoesNotSignal()=runBlocking {
