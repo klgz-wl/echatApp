@@ -1,0 +1,15 @@
+<resources>
+<string name="live_history_title">Live Streaming History</string>
+<string name="live_history_empty">No live streaming history yet</string>
+<string name="live_history_error">Unable to load live streaming history. Please retry.</string>
+<string name="live_history_back">Back</string>
+<string name="live_history_refresh">Refresh</string>
+<string name="live_history_retry">Retry</string>
+<string name="live_history_more">Load more</string>
+<string name="live_history_loading">Loading…</string>
+<string name="live_history_finished">Playback completed</string>
+<string name="live_history_unready">No playable recording is available yet.</string>
+<string name="live_history_partial">Some parts of this recording are unavailable.</string>
+<string name="live_history_continue">Continue playback</string>
+<string name="live_history_media_error">Unable to play this recording. Please retry.</string>
+</resources>

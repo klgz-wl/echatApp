@@ -78,6 +78,7 @@ internal fun ZorvHomeFeed(
     onPreviewTopUp: () -> Unit = onBalance,
     onPreviewWatch: (String, String, Int, Boolean) -> Unit = { _, _, _, _ -> onPreviewTopUp() },
     feedViewModel: HomeFeedViewModel? = null,
+    onOpenLive: (HomeFeedItem) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val controller = feedViewModel?.bind(ownerKey, gateway) ?: remember(gateway, scope) { MixedHomeFeedController(gateway, scope) }
@@ -174,6 +175,7 @@ internal fun ZorvHomeFeed(
                             completed=entry.key in completedPreviews,
                             onPreviewCompleted={completedPreviews=ArrayList((completedPreviews+entry.key).distinct())})
                     }
+                    "live_persona" -> HomeLiveResourceCard(item, active, playbackEnabled) { savedHomePage=index; onOpenLive(item) }
                     else -> HomeOtherResourceCard(item, active, playbackEnabled)
                 }
             }
@@ -391,5 +393,27 @@ private fun HomeDramaGateButton(gate:DramaPreviewGate,modifier:Modifier,onClick:
         .padding(horizontal=12.dp,vertical=12.dp),contentAlignment=Alignment.Center) {
         Text(stringResource(if(gate==DramaPreviewGate.Subscribe)R.string.drama_preview_subscribe else R.string.drama_preview_unlock),
             color=Color.White,fontSize=16.sp,lineHeight=24.sp,fontWeight=FontWeight.ExtraBold,textAlign=TextAlign.Center,maxLines=2)
+    }
+}
+
+@Composable
+private fun HomeLiveResourceCard(item: HomeFeedItem, active: Boolean, playbackEnabled: Boolean, onOpen: () -> Unit) {
+    HomeFeedCardFrame {
+        if (item.fileUrl.isNotBlank()) TemplatePreviewImage(TemplatePreviewMedia.RemoteVideo(item.fileUrl,item.coverUrl),
+            active && playbackEnabled,item.title,modifier=Modifier.fillMaxSize(),videoPlaybackEnabled=active)
+        else AsyncImage(item.coverUrl,item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Transparent,Color(0xFF070613)))))
+        Row(Modifier.fillMaxWidth().padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+            Text(stringResource(R.string.live_menu),color=Color.White,modifier=Modifier.background(Color.Black.copy(alpha=.3f),RoundedCornerShape(12.dp)).padding(8.dp))
+            TemplateVipBadge(item.vip)
+        }
+        Row(Modifier.align(Alignment.BottomCenter).padding(horizontal=20.dp,vertical=40.dp).fillMaxWidth().height(54.dp)
+            .clip(CircleShape).background(Color(0xE6221C45)).border(1.dp,AchatCyan.copy(alpha=.5f),CircleShape)
+            .clickable(enabled=item.resourceId.isNotBlank(),role=Role.Button,onClick=onOpen).padding(horizontal=20.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
+            Image(painterResource(R.drawable.ic_nav_live),null,Modifier.size(20.dp))
+            Text(stringResource(R.string.home_use_template),color=Color.White,fontWeight=FontWeight.Bold)
+            HomeCtaArrow()
+        }
     }
 }

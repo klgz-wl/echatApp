@@ -197,6 +197,7 @@ class BillingManager @Inject constructor(private val config: BillingConfiguratio
         businessOrderId: String? = null,
         priceAmountMicros: Long? = null,
         priceCurrencyCode: String? = null,
+        onLaunchAccepted: () -> Unit = {},
     ): PurchaseRequest {
         Timber.d("[Billing] LaunchPurchase started")
 
@@ -269,6 +270,7 @@ class BillingManager @Inject constructor(private val config: BillingConfiguratio
         val billingResult = client.launchBillingFlow(activity, params)
 
         if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
+            onLaunchAccepted()
             registerPendingPurchase(
                 PendingPurchaseRecord(
                     productId = productId,

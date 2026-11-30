@@ -7,6 +7,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -33,6 +37,11 @@ import javax.inject.Singleton
     val productType: String? = null,
     val officialResultUnconfirmed: Boolean = false,
     val officialPurchasePending: Boolean = false,
+    val officialLaunchRequiresUserAction: Boolean = false,
+    val officialPreparationStage:String? = null,
+    val officialPreparationCode:Int? = null,
+    val officialSdkLaunchAccepted:Boolean = false,
+    val officialUserCancelled:Boolean = false,
 ) {
     val thirdParty get() = initialized?.channelType == "third_party"
     val orderCreationUnknown get() = stage == PaymentStage.UNCERTAIN && orderId == null
@@ -51,14 +60,35 @@ import javax.inject.Singleton
 }
 interface PaymentStorage {
     suspend fun read(): List<PaymentRecord>
+    /** Same-app historical CLOSED evidence only; never an active-order migration. */
+    suspend fun priorOfficialClosures(): List<PaymentRecord> = emptyList()
+    suspend fun priorOfficialClosures(expectedUserId:String):List<PaymentRecord> = priorOfficialClosures().filter{it.userId==expectedUserId}
     suspend fun write(records: List<PaymentRecord>)
 }
 @Singleton
 class PreferencePaymentStorage @Inject constructor(@ApplicationContext context: Context,
     config: PaymentConfiguration, private val json: Json) : PaymentStorage {
     private val preferences = context.getSharedPreferences(config.storageName, Context.MODE_PRIVATE)
+    private val priorPreferences = if(config.storageName=="social03_payment_storage_name") null else context.getSharedPreferences("social03_payment_storage_name",Context.MODE_PRIVATE)
     override suspend fun read(): List<PaymentRecord> = withContext(Dispatchers.IO) {
         preferences.getString("orders", null)?.let { json.decodeFromString<List<PaymentRecord>>(it) } ?: emptyList()
+    }
+    override suspend fun priorOfficialClosures():List<PaymentRecord> = readPriorClosures(null)
+    override suspend fun priorOfficialClosures(expectedUserId:String):List<PaymentRecord> = readPriorClosures(expectedUserId)
+    private suspend fun readPriorClosures(expectedUserId:String?):List<PaymentRecord> = withContext(Dispatchers.IO) {
+        val raw=priorPreferences?.getString("orders",null)?:return@withContext emptyList()
+        val values=json.parseToJsonElement(raw) as? JsonArray ?: error("Invalid historical payment evidence")
+        values.mapNotNull { value ->
+            val record=value as? JsonObject ?: return@mapNotNull null
+            fun text(objectValue:JsonObject,key:String)=(objectValue[key] as? JsonPrimitive)?.takeIf{it.isString}?.content
+            // Never decode or migrate unrelated legacy success/active records.
+            if(text(record,"stage")!="CLOSED")return@mapNotNull null
+            val initialized=record["initialized"] as? JsonObject ?: return@mapNotNull null
+            if(text(initialized,"channelType")!="official" && text(initialized,"channel_type")!="official")return@mapNotNull null
+            val owner=text(record,"userId")?:error("Unknown historical payment owner")
+            if(expectedUserId!=null&&owner!=expectedUserId)return@mapNotNull null
+            json.decodeFromJsonElement<PaymentRecord>(record).takeIf{it.productType!="membership" && !it.orderId.isNullOrBlank()}
+        }
     }
     override suspend fun write(records: List<PaymentRecord>) = withContext(Dispatchers.IO) {
         check(preferences.edit().putString("orders", json.encodeToString(records)).commit()) { "支付记录保存失败" }

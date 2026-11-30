@@ -18,7 +18,8 @@ fun blocksNewCoinPurchase(status: CoinPurchaseStatus): Boolean =
 
 data class CoinPurchaseState(val epoch: String? = null, val status: CoinPurchaseStatus = CoinPurchaseStatus.IDLE,
     val failureStage: ConsumablePurchaseStage? = null, val revision: Long = 0,
-    val price: Double? = null, val currency: String? = null)
+    val price: Double? = null, val currency: String? = null,
+    val sdkLaunchAccepted:Boolean=false,val failureCode:Int?=null)
 
 /** 参考 DiamondViewModel 的顺序移到进程级控制器，离开页面不丢失已开始的交易。 */
 @Singleton
@@ -31,14 +32,16 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
     suspend fun buy(activity: Activity, orderId: String, sku: String, expectedEpoch: String,
         source: String = config.defaultTrigger, packageId: String = sku,
         obfuscatedAccountId: String? = null, obfuscatedProfileId: String? = null,
-        onStoreQuote: suspend (Double?, String?) -> Unit = { _, _ -> }) =
-        execute(activity, sku, expectedEpoch, source, packageId, "SERVICE", obfuscatedAccountId, obfuscatedProfileId, onStoreQuote) {
+        onStoreQuote: suspend (Double?, String?) -> Unit = { _, _ -> },
+        isPresentationValid: () -> Boolean = { true }) =
+        execute(activity, sku, expectedEpoch, source, packageId, "SERVICE", obfuscatedAccountId, obfuscatedProfileId, onStoreQuote, isPresentationValid) {
             PurchaseStepResult.Success(orderId)
         }
 
     /** 旧流程在连接、查询 Play 成功后才建单；新流程只能传入已初始化的订单。 */
     suspend fun buyLegacy(activity: Activity, product: CoinProduct, expectedEpoch: String, source: String = config.defaultTrigger,
-        createOrder: suspend (Session) -> String) = execute(activity, product.playProductId.orEmpty(), expectedEpoch, source, product.id, "LEGACY") { session ->
+        isPresentationValid: () -> Boolean = { true },
+        createOrder: suspend (Session) -> String) = execute(activity, product.playProductId.orEmpty(), expectedEpoch, source, product.id, "LEGACY", isPresentationValid = isPresentationValid) { session ->
         try { PurchaseStepResult.Success(createOrder(session)) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { PurchaseStepResult.Failure() }
@@ -56,9 +59,10 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
     private suspend fun execute(activity: Activity, sku: String, expectedEpoch: String, source: String, packageId: String, flow: String,
         obfuscatedAccountId: String? = null, obfuscatedProfileId: String? = null,
         onStoreQuote: suspend (Double?, String?) -> Unit = { _, _ -> },
+        isPresentationValid: () -> Boolean = { true },
         createOrder: suspend (Session) -> PurchaseStepResult<String>) {
         val session = sessions.current ?: return
-        if (session.epoch != expectedEpoch) return
+        if (!isPresentationValid() || session.epoch != expectedEpoch) return
         val lease = admission.tryAcquire() ?: return
         val revision = mutable.value.revision + 1
         mutable.value = CoinPurchaseState(session.epoch, CoinPurchaseStatus.BUSY, revision = revision)
@@ -66,33 +70,40 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
         var price: Double? = null
         var priceAmountMicros: Long? = null
         var currency: String? = null
+        var productQueryResponseCode:Int?=null
+        var sdkLaunchAccepted=false
+        var activeStage=ConsumablePurchaseStage.BILLING_INITIALIZATION
         fun paymentValues(status: String, stage: String, reason: String? = null): Map<String, Any> =
             paymentProperties(status, "google_play", flow, source, packageId, reportedOrder,
                 stage, reason, price, currency) + mapOf("af_content_id" to sku)
-        kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+        try { kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
             try {
                 val result = orchestrator.purchase(
                     createOrder = {
-                        if (sessions.current?.epoch != session.epoch) PurchaseStepResult.Failure()
+                        activeStage=ConsumablePurchaseStage.ORDER_CREATION
+                        if (!isPresentationValid() || sessions.current?.epoch != session.epoch) PurchaseStepResult.Failure()
                         else createOrder(session).also { if (it is PurchaseStepResult.Success) reportedOrder = it.value }
                     },
-                    initializeBilling = { billing.initialize().toPurchaseStep() },
+                    initializeBilling = { activeStage=ConsumablePurchaseStage.BILLING_INITIALIZATION;billing.initialize().toPurchaseStep() },
                     queryStoreProduct = {
+                        activeStage=ConsumablePurchaseStage.PRODUCT_QUERY
                         if (sku.isBlank()) PurchaseStepResult.Failure(code = BillingResponseCode.ITEM_UNAVAILABLE)
                         else {
                             val result = billing.queryProducts(listOf(sku))
-                            result.data?.firstOrNull { it.id == sku }?.let {
+                            productQueryResponseCode=result.responseCode
+                            matchingConsumableProduct(result,sku)?.let {
                                 priceAmountMicros = it.priceAmountMicros
                                 price = it.priceAmountMicros.toDouble() / 1_000_000
                                 currency = it.currencyCode
                                 onStoreQuote(price, currency)
                                 PurchaseStepResult.Success(it)
                             }
-                                ?: PurchaseStepResult.Failure(code = result.responseCode)
+                                ?: PurchaseStepResult.Failure(code = missingConsumableProductCode(result))
                         }
                     },
                     launchPurchase = { orderId ->
-                        if (sessions.current?.epoch != session.epoch || activity.isFinishing || activity.isDestroyed) PurchaseStepResult.Failure()
+                        activeStage=ConsumablePurchaseStage.PURCHASE
+                        if (!isPresentationValid() || sessions.current?.epoch != session.epoch || activity.isFinishing || activity.isDestroyed) PurchaseStepResult.Failure(code=BillingResponseCode.CANCELLED)
                         else {
                             val values = paymentProperties("initiated", "google_play", flow, source, packageId,
                                 orderId, "sdk_launch", amount = price, currency = currency) + mapOf("af_content_id" to sku)
@@ -106,6 +117,11 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
                                 obfuscatedProfileId ?: orderId,
                                 priceAmountMicros,
                                 currency,
+                                onLaunchAccepted={
+                                    sdkLaunchAccepted=true
+                                    if(mutable.value.epoch==session.epoch&&mutable.value.revision==revision)
+                                        mutable.value=mutable.value.copy(sdkLaunchAccepted=true)
+                                },
                             )
                             when (result.data?.purchaseState) {
                                 PurchaseState.PURCHASED -> PurchaseStepResult.Success(result.data.purchaseToken)
@@ -114,12 +130,15 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
                             }
                         }
                     },
-                    consumePurchase = { billing.consume(it).toPurchaseStep() },
+                    consumePurchase = { activeStage=ConsumablePurchaseStage.CONSUMPTION;billing.consume(it, session).toPurchaseStep() },
                     clientConsumesPurchase = !config.backendOwnedFulfillment,
                 )
                 val status = resolvedCoinPurchaseStatus(result, config.backendOwnedFulfillment)
                 mutable.value = CoinPurchaseState(session.epoch, status,
-                    (result as? ConsumablePurchaseResult.Failure)?.stage, revision, price, currency)
+                    (result as? ConsumablePurchaseResult.Failure)?.stage, revision, price, currency,sdkLaunchAccepted,
+                    (result as? ConsumablePurchaseResult.Failure)?.let { failure ->
+                        if(failure.stage==ConsumablePurchaseStage.PRODUCT_QUERY)productQueryResponseCode?:failure.code else failure.code
+                    })
                 when (result) {
                     is ConsumablePurchaseResult.Success -> {
                         if (!config.backendOwnedFulfillment) {
@@ -129,21 +148,20 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
                     }
                     else -> Unit
                 }
-                if (result is ConsumablePurchaseResult.Success && !config.backendOwnedFulfillment && sessions.current?.epoch == session.epoch) {
-                    // 与参考相同，consume 后读取钱包；本地不加币，也不猜测后端订单状态。
-                    try { wallet.refreshBalance(); wallet.loadRecords(refresh = true) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { /* 当前余额保留服务器最后一次结果，前台或手动刷新继续更新。 */ }
-                }
             } catch (cancelled: CancellationException) {
                 if (mutable.value.epoch == session.epoch && mutable.value.status != CoinPurchaseStatus.COMPLETED) {
-                    mutable.value = CoinPurchaseState(session.epoch, CoinPurchaseStatus.AWAITING_FULFILLMENT, revision = revision)
+                    mutable.value = CoinPurchaseState(session.epoch, if(sdkLaunchAccepted)CoinPurchaseStatus.AWAITING_FULFILLMENT else CoinPurchaseStatus.FAILED, failureStage=activeStage,revision=revision,sdkLaunchAccepted=sdkLaunchAccepted)
                 }
                 throw cancelled
             }
-            catch (_: Exception) { mutable.value = CoinPurchaseState(session.epoch, CoinPurchaseStatus.FAILED, revision = revision) }
+            catch (_: Exception) { mutable.value = CoinPurchaseState(session.epoch, CoinPurchaseStatus.FAILED, failureStage=activeStage,revision=revision,sdkLaunchAccepted=sdkLaunchAccepted) }
             finally { lease.close() }
-        }
+        } }catch(cancelled:CancellationException){
+            if(mutable.value.epoch==session.epoch&&mutable.value.revision==revision&&mutable.value.status==CoinPurchaseStatus.BUSY)
+                mutable.value=mutable.value.copy(status=if(sdkLaunchAccepted)CoinPurchaseStatus.AWAITING_FULFILLMENT else CoinPurchaseStatus.FAILED,
+                    failureStage=activeStage,sdkLaunchAccepted=sdkLaunchAccepted)
+            throw cancelled
+        }finally{lease.close()}
     }
 }
 
@@ -156,3 +174,10 @@ internal fun resolvedCoinPurchaseStatus(
     is ConsumablePurchaseResult.Failure -> if (result.code == BillingResponseCode.CANCELLED) CoinPurchaseStatus.CANCELLED else CoinPurchaseStatus.FAILED
     ConsumablePurchaseResult.InProgress -> CoinPurchaseStatus.BUSY
 }
+
+
+internal fun matchingConsumableProduct(result:BillingResult<List<BillingProduct>>,sku:String):BillingProduct? =
+    result.data?.takeIf{result.isSuccess}?.firstOrNull{it.id==sku&&it.productType==BillingProductType.IN_APP&&
+        it.priceAmountMicros>=0&&it.currencyCode.matches(Regex("[A-Z]{3}"))&&it.price.isNotBlank()}
+internal fun missingConsumableProductCode(result:BillingResult<List<BillingProduct>>):Int =
+    if(result.isSuccess)BillingResponseCode.ITEM_UNAVAILABLE else result.responseCode

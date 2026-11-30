@@ -34,6 +34,8 @@ internal class AchatSessionManager(
 
     suspend fun session(): AuthSession? = store.readSession()
 
+    internal suspend fun currentDeviceId(): String = store.deviceId()
+
     suspend fun startupSession(): AuthSession? = store.readSession()?.also {
         reportAttribution(it)
         requireOwner(it)

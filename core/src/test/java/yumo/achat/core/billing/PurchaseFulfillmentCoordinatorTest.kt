@@ -81,6 +81,35 @@ class PurchaseFulfillmentCoordinatorTest {
     }
 
     @Test
+    fun `current and recovery share only one asynchronous wallet schedule even when wallet hangs`() = runBlocking {
+        val worker = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val walletStarted = CompletableDeferred<Unit>()
+        val walletRelease = CompletableDeferred<Unit>()
+        val schedules = AtomicInteger()
+        val coordinator = PurchaseFulfillmentCoordinator(worker, {})
+        val scheduled: () -> Unit = {
+            schedules.incrementAndGet()
+            worker.async { walletStarted.complete(Unit); walletRelease.await() }
+            Unit
+        }
+        try {
+            val current = async { coordinator.fulfill("same", onFirstSuccess = scheduled) {
+                started.complete(Unit); release.await(); BillingResult.success(Unit)
+            } }
+            started.await()
+            val recovered = async { coordinator.fulfill("same", onFirstSuccess = scheduled) { error("consume twice") } }
+            release.complete(Unit)
+            assertTrue(current.await().isSuccess)
+            assertTrue(recovered.await().isSuccess)
+            walletStarted.await()
+            assertTrue(coordinator.fulfill("same", onFirstSuccess = scheduled) { error("consume twice") }.isSuccess)
+            assertEquals(1, schedules.get())
+        } finally { walletRelease.complete(Unit); worker.coroutineContext[kotlinx.coroutines.Job]?.cancel() }
+    }
+
+    @Test
     fun `failed fulfillment can be retried immediately`() = runBlocking {
         val operationCount = AtomicInteger()
         val coordinator = PurchaseFulfillmentCoordinator(

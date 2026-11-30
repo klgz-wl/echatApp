@@ -77,7 +77,7 @@ internal fun corePaymentPresentation(state: PaymentViewState): CorePaymentPresen
             PaymentStage.ACCESS_DENIED,
             PaymentStage.SUCCESS,
         )),
-        canRetry = active && !state.busy && !state.storageFailed && (record?.recoveryRequired == true || hasVisibleError ||
+        canRetry = active && !state.busy && !state.storageFailed && (record?.recoveryRequired == true || record?.officialLaunchRequiresUserAction == true || hasVisibleError ||
             (stage == PaymentStage.CHECKOUT && !state.checkoutVisible) || stage in setOf(
             PaymentStage.INITIALIZING,
             PaymentStage.UNCERTAIN,
@@ -145,3 +145,62 @@ internal fun paymentRetryActionRes(reason: String?, action: String?): Int =
     else if (action == "change_card" && reason in setOf("card_declined", "card_expired", "card_invalid", "insufficient_funds")) {
         R.string.top_up_use_another_card
     } else R.string.top_up_try_again
+
+/** UI may discard stale account snapshots; process-global admission remains busy across accounts. */
+internal fun ownedTopUpPaymentState(state: PaymentViewState, session: yumo.achat.core.auth.Session?): PaymentViewState {
+    val record = state.record
+    return if (session != null && state.epoch == session.epoch &&
+        (record == null || record.userId == session.userId)) state
+    else PaymentViewState(epoch = session?.epoch)
+}
+
+internal fun topUpOperationBusy(globalBusy: Boolean, localAdmission: Boolean, payment: PaymentViewState,
+    purchase: yumo.achat.core.billing.CoinPurchaseState, session: yumo.achat.core.auth.Session?,
+    officialPresentationValid: Boolean): Boolean {
+    val owned = ownedTopUpPaymentState(payment, session)
+    val record = owned.record
+    val playBusy = session != null && purchase.epoch == session.epoch &&
+        purchase.status == yumo.achat.core.billing.CoinPurchaseStatus.BUSY
+    return globalBusy || localAdmission || playBusy || owned.busy || owned.checkoutVisible ||
+        (officialPresentationValid && record?.stage == PaymentStage.OFFICIAL_READY && !record.officialLaunchRequiresUserAction)
+}
+
+internal fun topUpRetryIsReadOnly(record: yumo.achat.core.payment.PaymentRecord,
+    purchase: yumo.achat.core.billing.CoinPurchaseState, epoch: String,
+    presentationAllowed: Boolean): Boolean {
+    // A released order no longer blocks a new explicit purchase, even if legacy unknown flags remain.
+    if (record.locallyReleased) return false
+    // No order ID means there is no server order to poll; an explicit retry must recover the original request.
+    if (record.orderId.isNullOrBlank()) return false
+    val knownOfficialQuery = record.initialized?.channelType == "official" && record.stage in setOf(
+        PaymentStage.OFFICIAL_LAUNCHED, PaymentStage.AWAITING_FULFILLMENT, PaymentStage.UNCERTAIN)
+    return knownOfficialQuery || !presentationAllowed || record.officialResultUnconfirmed ||
+        (purchase.epoch == epoch && purchase.status in setOf(
+            yumo.achat.core.billing.CoinPurchaseStatus.PENDING,
+            yumo.achat.core.billing.CoinPurchaseStatus.AWAITING_FULFILLMENT))
+}
+
+/** Only a fresh visible entry and the displayed original product can resume a restored Play order. */
+internal fun canExplicitlyResumeOfficial(payment: PaymentViewState, session: yumo.achat.core.auth.Session?,
+    selectedProductId: String?, presentationAllowed: Boolean): Boolean {
+    val owned=ownedTopUpPaymentState(payment,session)
+    val record=owned.record ?: return false
+    return presentationAllowed && record.stage==PaymentStage.OFFICIAL_READY &&
+        record.initialized?.channelType=="official" && record.productId==selectedProductId
+}
+
+internal data class PlayPreparationPresentation(val messageRes: Int, val args: List<Any> = emptyList())
+
+/** Only typed preparation stage names and numeric SDK codes may reach user-visible diagnostics. */
+internal fun playPreparationPresentation(stage: String?, code: Int?, sdkLaunchAccepted: Boolean): PlayPreparationPresentation? {
+    if(sdkLaunchAccepted)return null
+    val resources = when (stage) {
+        "BILLING_INITIALIZATION" -> R.string.top_up_play_connection_failed to R.string.top_up_play_connection_failed_code
+        "PRODUCT_QUERY" -> R.string.top_up_play_product_failed to R.string.top_up_play_product_failed_code
+        "PURCHASE" -> if (!sdkLaunchAccepted) R.string.top_up_play_launch_failed to R.string.top_up_play_launch_failed_code else return null
+        "NO_ATTEMPT" -> return PlayPreparationPresentation(R.string.top_up_play_prepare_incomplete)
+        else -> return null
+    }
+    return if (code == null) PlayPreparationPresentation(resources.first)
+        else PlayPreparationPresentation(resources.second,listOf(code))
+}

@@ -10,7 +10,7 @@ import yumo.achat.core.backend.StoreUserInfo
 
 class CreditPackPresentationTest {
     @Test
-    fun `first buy presentation uses first buy price and combined bonus`() {
+    fun `first buy presentation uses first buy price and its quoted bonus`() {
         val pack = storeProduct().toCreditPackPresentation(
             userInfo = StoreUserInfo(
                 currentDiamond = 42,
@@ -23,7 +23,7 @@ class CreditPackPresentationTest {
 
         assertEquals("pack-100", pack.id)
         assertEquals(100, pack.credits)
-        assertEquals(35, pack.bonus)
+        assertEquals(25, pack.bonus)
         assertEquals("$2.99", pack.price)
         assertEquals("$9.99", pack.originalPrice)
         assertEquals("Valid for 60 days", pack.description)
@@ -44,8 +44,8 @@ class CreditPackPresentationTest {
         )
 
         assertEquals(10, pack.bonus)
-        assertEquals("$4.99", pack.price)
-        assertEquals("$9.99", pack.originalPrice)
+        assertEquals("$9.99", pack.price)
+        assertNull(pack.originalPrice)
         assertEquals("TIER // 02", pack.tierLabel)
     }
 
@@ -57,7 +57,7 @@ class CreditPackPresentationTest {
             locale = Locale.US,
         )
 
-        assertEquals("$9.99", pack.originalPrice)
+        assertNull(pack.originalPrice)
         assertEquals("HOT", pack.badgeText)
     }
 
@@ -69,14 +69,14 @@ class CreditPackPresentationTest {
     }
 
     @Test
-    fun `first buy zero price falls back to regular price`() {
+    fun `first buy explicit zero price is displayed unchanged`() {
         val pack = storeProduct().copy(firstBuyPrice = BigDecimal.ZERO).toCreditPackPresentation(
             userInfo = StoreUserInfo(0, hasMadeFirstPurchase = false, isVip = false),
             displayIndex = 0,
             locale = Locale.US,
         )
 
-        assertEquals("$4.99", pack.price)
+        assertEquals("$0.00", pack.price)
         assertNull(pack.badgeText?.takeIf { it.isBlank() })
     }
 

@@ -541,6 +541,27 @@ class AchatBackendClient(
         } catch (_: IOException) { throw HomeFeedServiceException("HOME_NETWORK_ERROR") }
     }
 
+    suspend fun liveRequest(token: String, userId: String, deviceId: String, afUid: String?, method: String, path: String, body: JSONObject? = null): JSONObject {
+        require(method in setOf("GET", "POST"))
+        require(path.startsWith("/visual-live/") || path.startsWith("/wallet/transactions"))
+        require(!path.contains("..") && !path.contains('#') && !path.contains('\\'))
+        val request = Request.Builder().url(baseUrl + "/api/v1" + path)
+            .header("Authorization", "Bearer $token")
+            .header("X-Package-Name", packageName).header("X-Platform", "Android").header("X-App-Platform", "Android")
+            .header("X-App-Version", clientVersion).header("X-Version", clientVersion)
+            .header("X-APP-USER-ID", userId).header("X-Device-ID", deviceId)
+            .apply { afUid?.takeIf { it.isNotBlank() }?.let { header("X-AF-UID", it) }
+                if (method == "POST") post((body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType())) }
+            .build()
+        return try { cancellableRequest(request, yumo.achat.core.live.LiveParsers::envelope) }
+        catch (error: AchatBackendHttpException) {
+            if (error.statusCode == 401) throw error
+            val rawCode = runCatching { JSONObject(error.responseBody).opt("code") as? String }.getOrNull()
+            val safeCode = rawCode?.takeIf { Regex("[A-Z][A-Z0-9_]{0,79}").matches(it) } ?: "HTTP_${error.statusCode}"
+            throw yumo.achat.core.live.LiveServiceException(safeCode, error.statusCode)
+        }
+    }
+
     private fun get(path: String, token: String): String =
         request(
             path = path,

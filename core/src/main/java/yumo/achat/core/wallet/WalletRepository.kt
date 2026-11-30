@@ -28,6 +28,17 @@ class WalletRepository @Inject constructor(private val api: WalletApi,
         mutable.update { if (it.epoch == session.epoch) it else WalletSnapshot(epoch = session.epoch) }
         return session
     }
+    private fun requireOwner(session: Session) {
+        if (!sameWalletOwner(sessions.current, session)) throw ServiceFailure.Superseded
+    }
+    private val syncScheduler = WalletSyncScheduler(current = { sessions.current }, sync = { owner ->
+        requireOwner(owner)
+        refreshBalance(owner)
+        requireOwner(owner)
+        loadRecords(refresh = true, session = owner)
+    })
+    fun scheduleSync(session: Session): kotlinx.coroutines.Job = syncScheduler.schedule(session)
+
     private fun publish(session: Session, change: (WalletSnapshot) -> WalletSnapshot) {
         if (sessions.current?.epoch != session.epoch) throw ServiceFailure.Superseded
         mutable.update {
@@ -36,12 +47,16 @@ class WalletRepository @Inject constructor(private val api: WalletApi,
         }
     }
     fun clear() { mutable.value = WalletSnapshot() }
-    suspend fun refreshBalance(): Long = balanceLock.withLock {
-        val session = active()
-        val result = api.currencies().requireData()
+    suspend fun refreshBalance(session: Session = active()): Long {
+        requireOwner(session)
+        return balanceLock.withLock {
+        requireOwner(session)
+        val result = api.currencies(session).requireData()
+        requireOwner(session)
         if (result.userId != session.userId) throw ServiceFailure.InvalidResponse
         publish(session) { it.copy(balance = result.balance) }
         result.balance
+        }
     }
     suspend fun refreshProducts() {
         val session = active()
@@ -69,18 +84,22 @@ class WalletRepository @Inject constructor(private val api: WalletApi,
         if (sessions.current?.epoch != session.epoch) throw ServiceFailure.Superseded
         return order
     }
-    suspend fun loadRecords(refresh: Boolean = false) = recordsLock.withLock {
-        val session = active()
+    suspend fun loadRecords(refresh: Boolean = false, session: Session = active()) {
+        requireOwner(session)
+        recordsLock.withLock {
+        requireOwner(session)
         val before = mutable.value
         if (!refresh && !before.hasMore) return@withLock
         val page = if (refresh) 1 else before.nextPage
-        val result = api.transactions(page, config.pageSize).requireData()
+        val result = api.transactions(page, config.pageSize, session).requireData()
+        requireOwner(session)
         if (result.page != page || result.pageSize <= 0 || result.total < 0 || result.transactions.any { it.id.isBlank() })
             throw ServiceFailure.InvalidResponse
         publish(session) {
             val records = ((if (refresh) emptyList() else it.transactions) + result.transactions).distinctBy(CoinTransaction::id)
             it.copy(transactions = records, nextPage = page + 1,
                 hasMore = result.transactions.isNotEmpty() && page.toLong() * result.pageSize < result.total)
+        }
         }
     }
 }

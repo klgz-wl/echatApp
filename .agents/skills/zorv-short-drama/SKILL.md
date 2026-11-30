@@ -123,3 +123,8 @@ description: Use when implementing or verifying Zorv short-drama discovery, hist
 ## Portable integration documentation
 
 - Maintain `docs/短剧跨App接口对接指南.md` as a standalone handoff: include complete HTTP contracts, client state/ownership rules, current product-policy differences and a copyable implementation prompt. Separate server reference contracts from Android-specific UI policies; retain provenance/version and explicitly mark unverified live backend details. No credentials, runtime grants or signed URLs in documentation. Verify JSON examples, local source references and request/response names before delivery.
+
+## Live integration navigation compatibility
+
+- Live integration adds independent destination ID 6 and permanently hides the Image bottom item. Preserve original internal meanings for IDs 0..5, including image generation reached through Home; shared billing return validation accepts 0..6. Live eligibility follows the current real Boolean profile; hiding Live or Short only redirects that hidden list's stale tab locally, never interrupts an active child-page exit or paid operation.
+- Home live_persona cards open the same room as the Live directory and return to the original Home page. Preserve all short-drama v1.1 preview, rights, subtitles, episode and single-use billing navigation behavior; do not reintroduce automatic full playback when adding Live.
