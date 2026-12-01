@@ -779,6 +779,12 @@ private fun ImageToVideoHomeScreen(
     var liveSheetOrderKey by remember { mutableStateOf<String?>(null) }
     var liveSheetRefresh by remember { mutableIntStateOf(0) }
     val dramaOwnerKey = "${startupSession.userId}:${startupSession.epoch}:$homeGateRevision"
+    val dramaAnalytics = rememberSaveable(dramaOwnerKey, saver = androidx.compose.runtime.saveable.listSaver(
+        save = { listOf(it.entrySource, it.dramaId.orEmpty(), it.episodeId.orEmpty()) },
+        restore = { saved -> DramaAnalytics(analytics) { startupSession.userId }.apply {
+            entrySource = saved[0]; dramaId = saved[1].takeIf(String::isNotBlank); episodeId = saved[2].takeIf(String::isNotBlank)
+        } },
+    )) { DramaAnalytics(analytics) { startupSession.userId } }
     DisposableEffect(dramaOwnerKey) {
         onDispose {
             if ((localContext as? Activity)?.isChangingConfigurations != true) {
@@ -1297,6 +1303,11 @@ private fun ImageToVideoHomeScreen(
 
     fun navigateFromBottomNavigation(navigationIndex: Int) {
         if(navigationIndex==4 && !shortMenuEnabled)return
+        if (navigationIndex == 4) {
+            dramaAnalytics.entrySource = "short_bottom_tab"
+            dramaAnalytics.dramaId = null; dramaAnalytics.episodeId = null
+            dramaAnalytics.event("short_drama_tab_click", mapOf("from_tab" to bottomNavigationAnalyticsName(selectedNavigation), "to_tab" to "short"))
+        }
         if(navigationIndex==6 && !liveMenuEnabled)return
         if (navigationIndex == 0) homeHasBeenOpened = true
         val route = routeFromBottomNavigation(navigationIndex)
@@ -1858,6 +1869,17 @@ private fun ImageToVideoHomeScreen(
         } else emptyMap(),
     )
 
+    TrackDramaCommercePresentation(
+        analytics = dramaAnalytics,
+        subscriptionTrigger = subscriptionEntrySource.takeIf {
+            (showTemplateSubscription || destination == ImageToVideoDestination.Subscription) &&
+                it in setOf("short", "short_drama_vip", "short_drama_preview")
+        },
+        coinTrigger = topUpEntrySource.takeIf {
+            destination == ImageToVideoDestination.Templates && renderedNavigation == 2 && it == "short_drama_unlock"
+        },
+    )
+
     BackHandler(destination == ImageToVideoDestination.Templates && selectedNavigation == 3) {
         selectedNavigation = settingsReturnNavigation
     }
@@ -1867,7 +1889,7 @@ private fun ImageToVideoHomeScreen(
         if (route != null) { selectedNavigation = route.selectedNavigation; destination = route.destination; setPendingTopUpReturnRoute(null) }
     }
 
-    CompositionLocalProvider(LocalShortMenuVisible provides shortMenuEnabled, LocalLiveMenuVisible provides liveMenuEnabled) {
+    CompositionLocalProvider(LocalShortMenuVisible provides shortMenuEnabled, LocalLiveMenuVisible provides liveMenuEnabled, LocalDramaAnalytics provides dramaAnalytics) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1897,13 +1919,16 @@ private fun ImageToVideoHomeScreen(
                 playbackViewModel = dramaViewModel, ownerKey = dramaOwnerKey, userId = startupSession.userId,
                 feedViewModel = homeFeedViewModel,
                 onOpenLive = { item -> liveViewModel.open(LivePersona(item.resourceId, item.title, item.coverUrl)) },
-                onOpenDrama = { dramaNavigationSerial++; selectedDramaId = it; selectedDramaEpisodeId=null; destination = ImageToVideoDestination.ShortDramaPlayer },
+                onOpenDrama = { dramaAnalytics.entrySource="home_short_drama"; dramaAnalytics.dramaId=it;
+                    dramaNavigationSerial++; selectedDramaId = it; selectedDramaEpisodeId=null; destination = ImageToVideoDestination.ShortDramaPlayer },
                 statusContent = { AttributionProfileRetry(authViewModel.attributionProfileRetryRequired, authViewModel::retryProfileRefresh) },
                 onSettings = { navigateFromBottomNavigation(3) },
                 onSubscription = ::navigateFromVipBadge, onBalance = ::navigateFromBalanceBadge,
-                onPreviewSubscription = { subscriptionEntrySource="short_drama_preview";showTemplateSubscription=true },
-                onPreviewTopUp = { navigateFromBalanceBadge();topUpEntrySource="short_drama_unlock" },
+                onPreviewSubscription = { dramaAnalytics.entrySource="home_short_drama"; subscriptionEntrySource="short_drama_preview";showTemplateSubscription=true },
+                onPreviewTopUp = { dramaAnalytics.entrySource="home_short_drama"; navigateFromBalanceBadge();topUpEntrySource="short_drama_unlock" },
                 onPreviewWatch = { drama, episode, amount, sufficient ->
+                    dramaAnalytics.entrySource="home_short_drama"; dramaAnalytics.dramaId=drama; dramaAnalytics.episodeId=episode
+                    dramaAnalytics.event("short_drama_unlock_click", mapOf("drama_id" to drama, "episode_id" to episode, "page" to "home", "price" to amount, "balance" to backendState.diamondBalance))
                     dramaNavigationSerial++; selectedDramaId=drama; selectedDramaEpisodeId=episode
                     val controller=dramaViewModel.bind(dramaOwnerKey,startupSession.userId,drama,homeFeedGateway)
                     dramaViewModel.openRequest(controller,"$dramaOwnerKey:$dramaNavigationSerial",drama,episode,
@@ -1936,7 +1961,7 @@ private fun ImageToVideoHomeScreen(
                     dramaSaveableState.SaveableStateProvider("short:$dramaOwnerKey") { ShortDramaDiscoveryScreen(homeFeedGateway, backendState.diamondBalance, backendState.isVip,
                         onSettings={navigateFromBottomNavigation(3)},onSubscription=::navigateFromVipBadge,onBalance=::navigateFromBalanceBadge,
                         onNavigation=::navigateFromBottomNavigation,onHistory={showDramaHistory=true},
-                        onOpen={id,episode -> dramaNavigationSerial++;selectedDramaId=id;selectedDramaEpisodeId=episode;destination=ImageToVideoDestination.ShortDramaPlayer},
+                        onOpen={id,episode -> dramaAnalytics.dramaId=id;dramaAnalytics.episodeId=episode;dramaNavigationSerial++;selectedDramaId=id;selectedDramaEpisodeId=episode;destination=ImageToVideoDestination.ShortDramaPlayer},
                         detailGateway=homeFeedGateway) }
                 } else if (renderedNavigation != 0) {
                     TemplateBrowserScreen(

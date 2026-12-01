@@ -128,7 +128,8 @@ internal fun HistoryCard(entry:DramaHistoryEntry,modifier:Modifier,onClick:()->U
 }
 
 @Composable
-internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGateway,onOpen:(String,String?)->Unit,onSubscription:()->Unit,isVip:Boolean?) {
+internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGateway,onOpen:(String,String?)->Unit,onSubscription:()->Unit,isVip:Boolean?, exposureGate:DramaExposureGate = remember { DramaExposureGate() }) {
+    val analytics = LocalDramaAnalytics.current
     val scope=rememberCoroutineScope()
     val posters=remember(gateway,details){DramaBannerLoader(scope,details::shortDramaDetail)}
     DisposableEffect(posters){onDispose{posters.close()}}
@@ -185,7 +186,8 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
         val shape=RoundedCornerShape(24.dp)
         Box(Modifier.fillMaxWidth().heightIn(min=457.dp).shadow(12.dp,shape,clip=false,ambientColor=Color(0xFF8B5CF6).copy(alpha=.18f),spotColor=Color(0xFF8B5CF6).copy(alpha=.18f))
             .clip(shape).background(Brush.verticalGradient(listOf(Color(0xE6191136),Color(0xF2100C22),Color(0xFF090714))))
-            .border(1.dp,Color(0xFFA855F7).copy(alpha=.3f),shape)) {
+            .border(1.dp,Color(0xFFA855F7).copy(alpha=.3f),shape)
+            .dramaExposure(exposureGate,"banner:${ad.adId}","short_drama_banner_expose", mapOf("page" to "short_home","module" to "banner","banner_id" to ad.adId,"drama_id" to ad.dramaId,"position" to (virtualIndex%ads.size+1)),enabled = pager.settledPage == virtualIndex && !pager.isScrollInProgress && imageReadiness[virtualIndex] == true)) {
             Column(Modifier.fillMaxWidth().heightIn(min=457.dp).padding(horizontal=20.dp).padding(top=8.dp,bottom=18.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                 Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center) {
                     when {
@@ -211,7 +213,11 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
                 Box(Modifier.fillMaxWidth().heightIn(min=50.dp).clip(RoundedCornerShape(16.dp))
                     .background(Brush.horizontalGradient(listOf(Color(0xFFAB28D6),DiscoveryMagenta,Color(0xFF7928CA))))
                     .border(1.dp,Color(0xFFF9A8D4).copy(alpha=.4f),RoundedCornerShape(16.dp))
-                    .clickable(role=Role.Button){if(isVip==true)onOpen(ad.dramaId,null) else onSubscription()}
+                    .clickable(role=Role.Button){
+                        analytics.entrySource="short_banner";analytics.dramaId=ad.dramaId;analytics.episodeId=null
+                        analytics.event("short_drama_banner_click",mapOf("page" to "short_home","module" to "banner","banner_id" to ad.adId,"drama_id" to ad.dramaId,"position" to (virtualIndex%ads.size+1),"entry_source" to "short_banner","action" to if(isVip==true)"play" else "subscribe"))
+                        if(isVip==true)onOpen(ad.dramaId,null) else onSubscription()
+                    }
                     .padding(horizontal=16.dp,vertical=15.dp),contentAlignment=Alignment.Center) {
                     Text(stringResource(if(isVip==true)R.string.drama_banner_play_now else R.string.drama_banner_upgrade),color=Color.White,fontSize=14.sp,fontWeight=FontWeight.ExtraBold,textAlign=TextAlign.Center)
                 }

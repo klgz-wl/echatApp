@@ -19,6 +19,7 @@ class ShortDramaPlaybackController(
     private val now: () -> Long = System::currentTimeMillis,
     private val wait: suspend (Long) -> Unit = { delay(it) },
 ) {
+    internal val analyticsSession = DramaPlaybackEventSession()
     var detail by mutableStateOf<ShortDramaDetail?>(null); private set
     var episode by mutableStateOf<ShortDramaEpisode?>(null); private set
     var grant by mutableStateOf<DramaPlaybackGrant?>(null); private set

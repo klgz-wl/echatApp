@@ -1,0 +1,41 @@
+package yumo.achat.app.ui.imagevideo
+
+/** Account/controller scoped, intentionally independent of expiring grant or resolved media URL. */
+internal class DramaPlaybackEventSession {
+    private var key: Pair<String, Long>? = null
+    private var started = false
+    private var ended = false
+    private var playingSince: Long? = null
+    private var watched = 0L
+    fun playing(episodeId: String, replay: Long, value: Boolean, now: Long) {
+        move(episodeId, replay)
+        if (value) { if (playingSince == null) playingSince = now }
+        else { playingSince?.let { watched += (now - it).coerceAtLeast(0) }; playingSince = null }
+    }
+    fun watchDurationMs(episodeId: String, replay: Long, now: Long): Long {
+        move(episodeId, replay)
+        return watched + (playingSince?.let { (now - it).coerceAtLeast(0) } ?: 0)
+    }
+    fun started(episodeId: String, replay: Long): Boolean {
+        move(episodeId, replay)
+        if (started) return false
+        started = true
+        return true
+    }
+    fun ended(episodeId: String, replay: Long): Boolean {
+        move(episodeId, replay)
+        if (ended) return false
+        ended = true
+        return true
+    }
+    private fun move(episodeId: String, replay: Long) {
+        if (key != (episodeId to replay)) { key = episodeId to replay; started = false; ended = false; playingSince = null; watched = 0 }
+    }
+}
+
+internal fun dramaEpisodeSelectionType(from: Int, to: Int): String = when {
+    from < 0 || to < 0 -> "unknown"
+    to == from + 1 -> "next"
+    to < from -> "previous"
+    else -> "skip"
+}

@@ -26,6 +26,32 @@ class DramaDiscoveryScreenTest {
         val file=File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null),"$name.png")
         file.outputStream().use {compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG,100,it)}
     }
+    @Test fun historyAnalyticsPreservesRealEntryAndDoesNotRepeatOnRecomposition() {
+        val events=java.util.concurrent.CopyOnWriteArrayList<Pair<String,Map<String,Any>>>()
+        val tracker=object:yumo.achat.core.analytics.EventTracker {
+            override fun track(name:String,parameters:Map<String,Any>,userId:String?,onceKey:String?) {
+                events.add(name to parameters)
+            }
+        }
+        val analytics=DramaAnalytics(tracker){"analytics-user"}
+        var opened:Pair<String,String?>?=null
+        compose.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(LocalDramaAnalytics provides analytics) {
+                ShortDramaDiscoveryScreen(DiscoveryTestGateway(),0,false,{},{},{},{},{},{d,e->opened=d to e},PlayerScreenGateway())
+            }
+        }
+        compose.onNodeWithText("History drama").performScrollTo()
+        compose.waitUntil(5000){events.any {it.first=="short_drama_history_expose"}}
+        compose.onNodeWithText("History drama").performClick()
+        compose.runOnIdle {
+            assertEquals("history" to "last-episode",opened)
+            val click=events.single {it.first=="short_drama_history_click"}.second
+            assertEquals("history",click["drama_id"])
+            assertEquals("last-episode",click["episode_id"])
+            assertEquals("short_history",click["entry_source"])
+            assertEquals(1,events.count {it.first=="short_drama_history_expose"})
+        }
+    }
     @Test fun returningFromFilteredAllDoesNotFilterTheHomepagePreview() {
         val gateway=object:DiscoveryTestGateway() {
             override suspend fun shortDramas(page:Int,pageSize:Int,sort:String,tag:String)=super.shortDramas(page,pageSize,sort,tag).let { result ->

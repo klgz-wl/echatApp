@@ -80,6 +80,7 @@ internal fun ZorvHomeFeed(
     feedViewModel: HomeFeedViewModel? = null,
     onOpenLive: (HomeFeedItem) -> Unit = {},
 ) {
+    val dramaAnalytics = LocalDramaAnalytics.current
     val scope = rememberCoroutineScope()
     val controller = feedViewModel?.bind(ownerKey, gateway) ?: remember(gateway, scope) { MixedHomeFeedController(gateway, scope) }
     DisposableEffect(controller) { controller.start(); onDispose { if (feedViewModel == null) controller.close() } }
@@ -166,12 +167,17 @@ internal fun ZorvHomeFeed(
                     }
                     "short_drama" -> {
                         ShortDramaHomeCard(item,gateway,active,playbackEnabled,
-                            onOpen={savedHomePage=index;onOpenDrama(item.resourceId)},onRefresh=controller::refresh,
+                            onOpen={
+                                dramaAnalytics.entrySource="home_short_drama";dramaAnalytics.dramaId=item.resourceId
+                                dramaAnalytics.event("short_drama_home_entry_click", mapOf("drama_id" to item.resourceId, "page" to "home", "module" to "short_drama", "position" to (index+1)))
+                                savedHomePage=index;onOpenDrama(item.resourceId)},onRefresh=controller::refresh,
                             isVip=isVip,onSubscribe=onPreviewSubscription,
                             playbackViewModel=playbackViewModel,ownerKey=ownerKey,userId=userId,
                             sharedWarmup=warmup,preparedEntry=entry,videoBuffer=videoBuffer,onStartupSettled={if(active)startupSettled=true},
                             onTopUp=onPreviewTopUp,
-                            onWatchPaid={episode -> savedHomePage=index;onPreviewWatch(item.resourceId,episode.episodeId,requireNotNull(episode.amount),balance>=requireNotNull(episode.amount))},
+                            onWatchPaid={episode ->
+                                dramaAnalytics.event("short_drama_home_entry_click", mapOf("drama_id" to item.resourceId, "episode_id" to episode.episodeId, "entry_source" to "home_short_drama", "page" to "home", "module" to "short_drama", "position" to (index+1), "action" to "watch_paid"))
+                                savedHomePage=index;onPreviewWatch(item.resourceId,episode.episodeId,requireNotNull(episode.amount),balance>=requireNotNull(episode.amount))},
                             completed=entry.key in completedPreviews,
                             onPreviewCompleted={completedPreviews=ArrayList((completedPreviews+entry.key).distinct())})
                     }
@@ -298,9 +304,16 @@ internal fun ShortDramaHomeCard(item: HomeFeedItem, gateway: HomeFeedGateway, ac
         LaunchedEffect(fullController,firstEpisode?.episodeId) { fullController.start(item.resourceId,firstEpisode?.episodeId) }
     }
     val currentEpisode = fullController?.episode ?: firstEpisode
+    val analytics = LocalDramaAnalytics.current
+    fun recordEntry() {
+        analytics.entrySource = "home_short_drama"
+        analytics.dramaId = item.resourceId
+        analytics.episodeId = currentEpisode?.episodeId
+    }
+    val subscribe = { recordEntry(); onSubscribe() }
     val rightsBlocked = fullController?.episode?.canPlay == false
     val gate = previewGate(finished || rightsBlocked,currentEpisode,isVip)
-    val watchPaid = { if(currentEpisode!=null && onWatchPaid!=null)onWatchPaid(currentEpisode) else onTopUp() }
+    val watchPaid = { recordEntry(); if(currentEpisode!=null && onWatchPaid!=null)onWatchPaid(currentEpisode) else onTopUp() }
     val actualProgress = when {
         fullController?.completed == true || (fullController == null && finished) -> 1f
         fullController != null && fullController.durationMs > 0 -> fullController.positionMs.toFloat()/fullController.durationMs
@@ -353,7 +366,7 @@ internal fun ShortDramaHomeCard(item: HomeFeedItem, gateway: HomeFeedGateway, ac
             Text(item.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             DramaDescriptionLine(description, expandedDetails) { expandedDetails = !expandedDetails }
             Row(Modifier.fillMaxWidth().height(54.dp).clip(CircleShape).background(Color(0xE6171433))
-                .border(1.dp, AchatCyan.copy(alpha = .5f), CircleShape).clickable(role = Role.Button, onClick = {when(gate){DramaPreviewGate.Subscribe->onSubscribe();DramaPreviewGate.Unlock->watchPaid();else->onOpen()}})
+                .border(1.dp, AchatCyan.copy(alpha = .5f), CircleShape).clickable(role = Role.Button, onClick = {when(gate){DramaPreviewGate.Subscribe->subscribe();DramaPreviewGate.Unlock->watchPaid();else->{recordEntry();onOpen()}}})
                 .padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.weight(1f))
                 Image(painterResource(R.drawable.ic_home_watch_drama), null, Modifier.size(20.dp))
@@ -372,10 +385,10 @@ internal fun ShortDramaHomeCard(item: HomeFeedItem, gateway: HomeFeedGateway, ac
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.16f))
             .clickable(interactionSource=remember {MutableInteractionSource()},indication=null) {}.clearAndSetSemantics {})
         HomeDramaGateButton(gate,Modifier.align(Alignment.Center).offset(y=(-80).dp)) {
-            if(gate==DramaPreviewGate.Subscribe)onSubscribe() else watchPaid()
+            if(gate==DramaPreviewGate.Subscribe)subscribe() else watchPaid()
         }
       } else if((finished || rightsBlocked) && gate==DramaPreviewGate.Unavailable) {
-        TextButton(onClick=onOpen,modifier=Modifier.align(Alignment.Center)) {
+        TextButton(onClick={recordEntry();onOpen()},modifier=Modifier.align(Alignment.Center)) {
             Text(stringResource(R.string.drama_price_unavailable),color=Color.White)
         }
       }

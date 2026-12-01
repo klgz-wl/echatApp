@@ -128,3 +128,12 @@ description: Use when implementing or verifying Zorv short-drama discovery, hist
 
 - Live integration adds independent destination ID 6 and permanently hides the Image bottom item. Preserve original internal meanings for IDs 0..5, including image generation reached through Home; shared billing return validation accepts 0..6. Live eligibility follows the current real Boolean profile; hiding Live or Short only redirects that hidden list's stale tab locally, never interrupts an active child-page exit or paid operation.
 - Home live_persona cards open the same room as the Live directory and return to the original Home page. Preserve all short-drama v1.1 preview, rights, subtitles, episode and single-use billing navigation behavior; do not reintroduce automatic full playback when adding Live.
+
+## Short-drama analytics contract
+
+- Reuse EventTracker and existing payment events; never duplicate payment success/revenue. Preserve short_drama_vip/short_drama_preview/short_drama_unlock triggers.
+- Track discovery tab, banner, horizontal home history, Top10 and All entry clicks with actual module/position and entry_source. Exposures require foreground visibility, not prefetch or Compose creation; dedupe within a visible page visit, allow later visits.
+- Detail exposure requires loaded detail. Episode play requires actual Media3 playback, once per episode playback/replay, not buffering/resume/URL renewal. Natural completion and automatic/manual next transitions remain distinct; never cause permission or purchase side effects.
+- Subtitle events mean confirmed player subtitle language (including off); speed events mean user-confirmed selection only. No events for automatic defaults/restoration.
+- Subscription exposure means actually opened subscription presentation; coin page exposure is restricted to short-drama-triggered recharge. Keep drama/episode/entry context through billing. Omit unavailable identifiers; never report signed URLs, grants or raw errors.
+- Test dedupe, context isolation, subtitle/speed selection and transition semantics; compile relevant variants and run mandated checks.

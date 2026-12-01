@@ -51,6 +51,7 @@ private fun <T> rememberDramaPage(owner: Any, key: String, identity: (T)->String
 internal fun ShortDramaDiscoveryScreen(gateway: ShortDramaDiscoveryGateway, balance: Int, isVip: Boolean?,
     onSettings: ()->Unit, onSubscription: ()->Unit, onBalance: ()->Unit, onNavigation: (Int)->Unit,
     onHistory: ()->Unit, onOpen: (String,String?)->Unit, detailGateway: HomeFeedGateway) {
+    val analytics = LocalDramaAnalytics.current
     var destination by rememberSaveable { mutableStateOf("home") }
     var expanded by rememberSaveable { mutableStateOf(false) }
     var sort by rememberSaveable { mutableStateOf("hot") }
@@ -60,36 +61,47 @@ internal fun ShortDramaDiscoveryScreen(gateway: ShortDramaDiscoveryGateway, bala
     val all=if(destination=="all") rememberDramaPage(gateway,"all:$sort:$tag",ShortDramaSummary::dramaId) { gateway.shortDramas(it,20,sort,tag) } else homeAll
     val history=rememberDramaPage(gateway,"history",DramaHistoryEntry::dramaId) { gateway.shortDramaHistory(it,20) }
     BackHandler(destination!="home") { destination="home" }
-    val openAll = { destination="all" }
+    val exposureGate = remember(destination) { DramaExposureGate() }
+    val pageProperties = mapOf<String, Any>("page" to "short_$destination")
+    val openAll = { analytics.event("short_drama_section_click",pageProperties + mapOf("module" to "all", "action" to "open_all")); destination="all" }
+    fun openDrama(id: String, episode: String?, source: String, event: String, properties: Map<String, Any>) {
+        analytics.entrySource = source
+        analytics.dramaId = id
+        analytics.episodeId = episode
+        analytics.event(event, pageProperties + properties + mapOf("drama_id" to id, "entry_source" to source))
+        onOpen(id, episode)
+    }
     val sectionState=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-    Column(Modifier.fillMaxSize().background(DramaBackground).statusBarsPadding().navigationBarsPadding().testTag("short-discovery")) {
-        if(destination=="home") ZorvBrandHeader(balance,isVip,onSettings,onSubscription,onBalance)
+    Column(Modifier.fillMaxSize().background(DramaBackground).statusBarsPadding().navigationBarsPadding().testTag("short-discovery").dramaExposure(exposureGate,"page","short_drama_page_expose",pageProperties)) {
+        if(destination=="home") ZorvBrandHeader(balance,isVip,onSettings,{
+            analytics.entrySource="short_header";analytics.dramaId=null;analytics.episodeId=null;onSubscription()
+        },onBalance)
         else Box(Modifier.padding(horizontal=16.dp,vertical=8.dp)) {
             MeDetailHeader(stringResource(if(destination=="rank") R.string.drama_top_ten else R.string.drama_all),{destination="home"},R.string.drama_back_short)
         }
         Box(Modifier.weight(1f)) { sectionState.SaveableStateProvider(destination) { LazyColumn(Modifier.fillMaxSize().testTag("drama-discovery-list"),contentPadding=PaddingValues(horizontal=20.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
             if(destination=="home") {
-                item { DramaBanner(gateway,detailGateway,onOpen,onSubscription,isVip) }
-                item { DramaSectionHeader(stringResource(R.string.drama_continue),onHistory) }
+                item { DramaBanner(gateway,detailGateway,onOpen,onSubscription,isVip,exposureGate) }
+                item { DramaSectionHeader(stringResource(R.string.drama_continue),{ analytics.event("short_drama_section_click",pageProperties + mapOf("module" to "history", "action" to "open_history")); onHistory() }) }
                 if(history.loading || history.failed || history.items.isEmpty()) item { DramaPageStatus(history) }
                 if(history.items.isNotEmpty()) item {
-                    LazyRow(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                        items(history.items.take(6),key={it.dramaId}) { entry -> HistoryCard(entry,Modifier.width(255.dp)) {onOpen(entry.dramaId,entry.lastEpisodeId)} }
+                    LazyRow(modifier=Modifier.dramaExposure(exposureGate,"history","short_drama_history_expose",pageProperties + mapOf("module" to "history", "item_count" to history.items.take(6).size)),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        items(history.items.take(6),key={it.dramaId}) { entry -> HistoryCard(entry,Modifier.width(255.dp)) {openDrama(entry.dramaId,entry.lastEpisodeId,"short_history","short_drama_history_click",mapOf("module" to "history", "position" to (history.items.indexOf(entry)+1), "episode_id" to entry.lastEpisodeId.orEmpty()))} }
                     }
                 }
             }
             if(destination!="all") {
-                if(destination=="home") item { DramaSectionHeader(stringResource(R.string.drama_top_ten),{destination="rank"}) }
+                if(destination=="home") item { DramaSectionHeader(stringResource(R.string.drama_top_ten),{ analytics.event("short_drama_section_click",pageProperties + mapOf("module" to "top10", "action" to "open_top10")); destination="rank"}) }
                 if(hot.loading || hot.failed || hot.items.isEmpty()) item { DramaPageStatus(hot) }
                 val ranked=if(destination=="home")hot.items.take(2) else visibleRanking(hot.items,expanded)
                 ranked.chunked(2).forEachIndexed { rowIndex,row -> item(key="rank$rowIndex") {
-                    Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                        row.forEachIndexed { i,d -> DramaPoster(d,Modifier.weight(1f),rank=rowIndex*2+i+1) {onOpen(d.dramaId,d.firstEpisodeId.takeIf(String::isNotBlank))} }
+                    Row(modifier=Modifier.dramaExposure(exposureGate,"top10","short_drama_top10_expose",pageProperties + mapOf("module" to "top10", "item_count" to ranked.size)),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        row.forEachIndexed { i,d -> DramaPoster(d,Modifier.weight(1f),rank=rowIndex*2+i+1) {openDrama(d.dramaId,d.firstEpisodeId.takeIf(String::isNotBlank),"short_top10","short_drama_top10_click",mapOf("module" to "top10","rank" to (rowIndex*2+i+1)))} }
                         if(row.size==1) Spacer(Modifier.weight(1f))
                     }
                 } }
                 if(destination=="rank" && hot.items.size>4 && !expanded) item {
-                    OutlinedButton(onClick={expanded=true},modifier=Modifier.fillMaxWidth().testTag("expand-top-ten")) {
+                    OutlinedButton(onClick={analytics.event("short_drama_section_click",pageProperties + mapOf("module" to "top10", "action" to "expand"));expanded=true},modifier=Modifier.fillMaxWidth().testTag("expand-top-ten")) {
                         Text(stringResource(R.string.drama_expand_top_ten),color=AchatCyan)
                     }
                 }
@@ -98,18 +110,18 @@ internal fun ShortDramaDiscoveryScreen(gateway: ShortDramaDiscoveryGateway, bala
             if(destination=="all") item {
                 val realTags=all.items.flatMap { it.tags }.distinct().sorted()
                 LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    item { FilterChip(selected=sort=="hot" && tag.isEmpty(),onClick={sort="hot";tag=""},label={Text(stringResource(R.string.drama_all_series))}) }
-                    item { FilterChip(selected=sort=="latest" && tag.isEmpty(),onClick={sort="latest";tag=""},label={Text(stringResource(R.string.drama_new))}) }
+                    item { FilterChip(selected=sort=="hot" && tag.isEmpty(),onClick={analytics.event("short_drama_filter_click",pageProperties + mapOf("filter_type" to "sort", "filter_value" to "hot"));sort="hot";tag=""},label={Text(stringResource(R.string.drama_all_series))}) }
+                    item { FilterChip(selected=sort=="latest" && tag.isEmpty(),onClick={analytics.event("short_drama_filter_click",pageProperties + mapOf("filter_type" to "sort", "filter_value" to "latest"));sort="latest";tag=""},label={Text(stringResource(R.string.drama_new))}) }
                     items((realTags+listOfNotNull(tag.takeIf(String::isNotEmpty))).distinct(),key={it}) { value ->
-                        FilterChip(selected=tag==value,onClick={tag=value},label={Text(value)})
+                        FilterChip(selected=tag==value,onClick={analytics.event("short_drama_filter_click",pageProperties + mapOf("filter_type" to "tag", "filter_value" to value));tag=value},label={Text(value)})
                     }
                 }
             }
             if(all.loading || all.failed || all.items.isEmpty()) item { DramaPageStatus(all) }
             val displayed=if(destination=="home")all.items.take(3) else all.items
             displayed.chunked(3).forEachIndexed { index,row -> item(key="all$index") {
-                Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    row.forEach { d -> DramaPoster(d,Modifier.weight(1f)) {onOpen(d.dramaId,d.firstEpisodeId.takeIf(String::isNotBlank))} }
+                Row(modifier=Modifier.dramaExposure(exposureGate,"all:$sort:$tag","short_drama_all_expose",pageProperties + mapOf("module" to "all", "sort" to sort, "tag" to tag, "item_count" to displayed.size)),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    row.forEachIndexed { column,d -> DramaPoster(d,Modifier.weight(1f)) {openDrama(d.dramaId,d.firstEpisodeId.takeIf(String::isNotBlank),"short_all","short_drama_all_click",mapOf("module" to "all", "position" to (index*3+column+1),"sort" to sort,"tag" to tag))} }
                     repeat(3-row.size) {Spacer(Modifier.weight(1f))}
                 }
             } }
