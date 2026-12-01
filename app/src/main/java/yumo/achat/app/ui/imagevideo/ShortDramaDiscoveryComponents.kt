@@ -46,6 +46,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import yumo.achat.app.R
 import yumo.achat.app.ui.theme.*
@@ -139,8 +141,20 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
     var revision by remember{mutableIntStateOf(0)}
     var info by remember(gateway){mutableStateOf<ShortDramaAd?>(null)}
     LaunchedEffect(gateway,revision) {
+        val retry=failed
+        val properties=mapOf<String,Any>("stage" to "banner","module" to "banner","operation" to if(revision==0)"initial" else "refresh","is_retry" to retry,"source" to "short")
         loading=true;failed=false
-        try {ads=gateway.shortDramaAds().take(6)}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}finally{loading=false}
+        try {
+            val response=gateway.shortDramaAds().take(6)
+            currentCoroutineContext().ensureActive()
+            ads=response
+            analytics.event("short_drama_load_result",properties + mapOf("is_success" to true,"item_count" to ads.size))
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){
+            currentCoroutineContext().ensureActive()
+            failed=true
+            analytics.event("short_drama_load_result",properties + mapOf("is_success" to false,"fail_reason" to dramaDiscoveryFailureReason(e)))
+        }finally{loading=false}
     }
     if(loading){Box(Modifier.fillMaxWidth().height(457.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(color=DiscoveryCyan)};return}
     if(failed){TextButton(onClick={revision++}){Text(stringResource(R.string.drama_banner_retry),color=DiscoveryCyan)};return}
@@ -214,7 +228,8 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
                     .background(Brush.horizontalGradient(listOf(Color(0xFFAB28D6),DiscoveryMagenta,Color(0xFF7928CA))))
                     .border(1.dp,Color(0xFFF9A8D4).copy(alpha=.4f),RoundedCornerShape(16.dp))
                     .clickable(role=Role.Button){
-                        analytics.entrySource="short_banner";analytics.dramaId=ad.dramaId;analytics.episodeId=null
+                        analytics.entrySource="short_banner";analytics.source="short";analytics.dramaId=ad.dramaId;analytics.episodeId=null
+                        analytics.event("feature_click",mapOf("action" to if(isVip==true)"short_drama_open" else "short_drama_subscribe","page_name" to "short","page_variant" to "short_home","source" to "short","module" to "banner","banner_id" to ad.adId,"drama_id" to ad.dramaId,"position" to (virtualIndex%ads.size+1),"entry_source" to "short_banner"))
                         analytics.event("short_drama_banner_click",mapOf("page" to "short_home","module" to "banner","banner_id" to ad.adId,"drama_id" to ad.dramaId,"position" to (virtualIndex%ads.size+1),"entry_source" to "short_banner","action" to if(isVip==true)"play" else "subscribe"))
                         if(isVip==true)onOpen(ad.dramaId,null) else onSubscription()
                     }

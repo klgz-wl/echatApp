@@ -4,6 +4,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PageAnalyticsMappingTest {
+    @Test fun `purchase and profile preserve their origin tab`() {
+        assertEquals("live", analyticsSourceTab(2, "live"))
+        assertEquals("short", analyticsSourceTab(4, "home"))
+        assertEquals("short", analyticsSourceTab(2, "short"))
+        assertEquals("video", analyticsSourceTab(3, "video"))
+        assertEquals("image", analyticsSourceTab(1, "live"))
+        assertEquals("home", analyticsSourceTab(2, "invalid"))
+    }
+
+    @Test fun `live tab has its own page identity`() {
+        assertEquals("live", analyticsPageName(ImageToVideoDestination.Templates, 6, false))
+    }
+
     @Test
     fun `template destinations map navigation to contract pages`() {
         assertEquals("home", analyticsPageName(ImageToVideoDestination.Templates, 0, false))

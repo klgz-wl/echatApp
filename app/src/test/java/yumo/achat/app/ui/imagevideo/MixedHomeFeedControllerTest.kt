@@ -6,6 +6,29 @@ import org.junit.Test
 import yumo.achat.core.backend.*
 
 class MixedHomeFeedControllerTest {
+    @Test fun `telemetry exposure and accepted ack keep distinct identities across retry`() = runBlocking {
+        val events=mutableListOf<Triple<String,Map<String,Any>,String?>>()
+        val tracker=object:yumo.achat.core.analytics.EventTracker {
+            override fun track(name:String,parameters:Map<String,Any>,userId:String?,onceKey:String?) {events+=Triple(name,parameters,onceKey)}
+        }
+        val fake=Fake().apply { ackFailures=1;batch=batch.copy(items=listOf(item().copy(kind="live_persona"))) }
+        var sequence=0
+        val c=MixedHomeFeedController(fake,this,{"original-${++sequence}"},analytics=yumo.achat.app.ui.live.LiveAnalytics(tracker,{"owner"}))
+        c.start();yield()
+        c.displayed("batch:0");yield()
+        c.displayed("batch:0");yield()
+        assertEquals(1,events.count {it.first=="feed_item_expose"})
+        assertEquals(0,events.count {it.first=="feed_ack_result" && it.second["is_success"]==true})
+        c.retry();yield()
+        val ack=events.single {it.first=="feed_ack_result" && it.second["is_success"]==true}
+        assertEquals("feed_ack:batch:${fake.acks.first().third}:success",ack.third)
+        assertFalse(ack.second.containsKey("request_id"))
+        assertFalse(ack.second.containsKey("is_retry"))
+        assertEquals(fake.acks.first().third,fake.acks.last().third)
+        assertTrue(events.filter {it.first=="feed_load_result" && it.second["is_success"]==true}.all { (it.second["request_id"] as String).matches(Regex("[0-9a-f]{64}")) })
+        c.close()
+    }
+
     private class Fake : HomeFeedGateway {
         val requests = mutableListOf<String>()
         val acks = mutableListOf<Triple<String, Int, String>>()

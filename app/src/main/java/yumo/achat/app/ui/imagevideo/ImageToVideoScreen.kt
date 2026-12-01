@@ -767,6 +767,15 @@ private fun ImageToVideoHomeScreen(
     var selectedDramaId by rememberSaveable(startupSession.userId, startupSession.epoch, homeGateRevision) { mutableStateOf<String?>(null) }
     var selectedDramaEpisodeId by rememberSaveable(startupSession.userId, startupSession.epoch, homeGateRevision) { mutableStateOf<String?>(null) }
     var showLiveHistory by remember(startupSession.userId, startupSession.epoch) { mutableStateOf(false) }
+    var showWalletRecords by remember { mutableStateOf(false) }
+    var lastLiveSource by rememberSaveable(startupSession.userId, startupSession.epoch) { mutableStateOf("home") }
+    var liveEntrySource by rememberSaveable(startupSession.userId, startupSession.epoch) { mutableStateOf("home") }
+    val liveAnalytics = remember(startupSession.userId, startupSession.epoch) {
+        LiveAnalytics(analytics, { startupSession.userId }, {
+            !repository.sessionInvalidated.value && (attributionRuntime == null || attributionRuntime.currentSessionEpoch() == startupSession.epoch)
+        })
+    }
+    var dramaHistorySource by rememberSaveable(startupSession.userId, startupSession.epoch) { mutableStateOf("short") }
     var showDramaHistory by rememberSaveable(startupSession.userId, startupSession.epoch, homeGateRevision) { mutableStateOf(false) }
     var dramaNavigationSerial by rememberSaveable(startupSession.userId, startupSession.epoch, homeGateRevision) { mutableStateOf(0L) }
     val dramaSaveableState=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
@@ -779,12 +788,15 @@ private fun ImageToVideoHomeScreen(
     var liveSheetOrderKey by remember { mutableStateOf<String?>(null) }
     var liveSheetRefresh by remember { mutableIntStateOf(0) }
     val dramaOwnerKey = "${startupSession.userId}:${startupSession.epoch}:$homeGateRevision"
+    fun createDramaAnalytics() = DramaAnalytics(analytics) { startupSession.userId }.withOwner {
+        !repository.sessionInvalidated.value && (attributionRuntime == null || attributionRuntime.currentSessionEpoch() == startupSession.epoch)
+    }
     val dramaAnalytics = rememberSaveable(dramaOwnerKey, saver = androidx.compose.runtime.saveable.listSaver(
-        save = { listOf(it.entrySource, it.dramaId.orEmpty(), it.episodeId.orEmpty()) },
-        restore = { saved -> DramaAnalytics(analytics) { startupSession.userId }.apply {
-            entrySource = saved[0]; dramaId = saved[1].takeIf(String::isNotBlank); episodeId = saved[2].takeIf(String::isNotBlank)
+        save = { listOf(it.entrySource, it.dramaId.orEmpty(), it.episodeId.orEmpty(), it.source.orEmpty()) },
+        restore = { saved -> createDramaAnalytics().apply {
+            entrySource = saved[0]; dramaId = saved[1].takeIf(String::isNotBlank); episodeId = saved[2].takeIf(String::isNotBlank); source = saved.getOrNull(3)?.takeIf(String::isNotBlank)
         } },
-    )) { DramaAnalytics(analytics) { startupSession.userId } }
+    )) { createDramaAnalytics() }
     DisposableEffect(dramaOwnerKey) {
         onDispose {
             if ((localContext as? Activity)?.isChangingConfigurations != true) {
@@ -1301,21 +1313,33 @@ private fun ImageToVideoHomeScreen(
         taskHistoryRefreshSerial += 1
     }
 
+    fun liveSource(): String = analyticsSourceTab(selectedNavigation, lastLiveSource)
+
+    fun openLivePersona(persona: LivePersona, source: String) {
+        if (persona.id.isBlank() || liveViewModel.room != null) return
+        liveEntrySource = source
+        liveAnalytics.event("feature_click", mapOf("action" to "live_room_open", "page_name" to source,
+            "page_variant" to "tabs", "source" to source, "persona_id" to persona.id))
+        liveViewModel.open(persona, source = source)
+    }
+
     fun navigateFromBottomNavigation(navigationIndex: Int) {
         if(navigationIndex==4 && !shortMenuEnabled)return
         if (navigationIndex == 4) {
             dramaAnalytics.entrySource = "short_bottom_tab"
+            dramaAnalytics.source = "short"
             dramaAnalytics.dramaId = null; dramaAnalytics.episodeId = null
             dramaAnalytics.event("short_drama_tab_click", mapOf("from_tab" to bottomNavigationAnalyticsName(selectedNavigation), "to_tab" to "short"))
         }
         if(navigationIndex==6 && !liveMenuEnabled)return
+        lastLiveSource = analyticsSourceTab(navigationIndex, liveSource())
         if (navigationIndex == 0) homeHasBeenOpened = true
         val route = routeFromBottomNavigation(navigationIndex)
         val previousNavigation = selectedNavigation
         if (navigationIndex == 3 && previousNavigation != 3) settingsReturnNavigation = previousNavigation
         setPendingTopUpReturnRoute(topUpReturnTargetForManualEntry())
         if (navigationIndex == 2) topUpEntrySource = "main"
-        analytics.track(
+        analytics.trackProduct(
             name = "tab_click",
             parameters = mapOf(
                 "tab_name" to bottomNavigationAnalyticsName(navigationIndex),
@@ -1344,7 +1368,8 @@ private fun ImageToVideoHomeScreen(
         }
     }
 
-    fun navigateFromBalanceBadge() {
+    fun navigateToBalanceRecharge() {
+        lastLiveSource = liveSource()
         val route = routeFromBalanceBadgeClick()
         setPendingTopUpReturnRoute(balancePurchaseReturnTarget(selectedNavigation,destination))
         topUpEntrySource = balanceTopUpEntrySource(selectedNavigation, destination)
@@ -1362,6 +1387,11 @@ private fun ImageToVideoHomeScreen(
         templateEdgeHintRes = null
         selectedResultTask = null
         destination = route.destination
+    }
+
+    fun navigateFromBalanceBadge() {
+        liveAnalytics.event("feature_click", mapOf("action" to "balance_recharge_open", "page_name" to (analyticsPageName(destination, selectedNavigation, selectedResultTask != null) ?: liveSource()), "page_variant" to "tabs", "source" to liveSource()))
+        navigateToBalanceRecharge()
     }
 
     fun openTemplateSubscription(template: SelectedGenerationTemplate) {
@@ -1403,6 +1433,7 @@ private fun ImageToVideoHomeScreen(
     }
 
     fun navigateToTopUpForInsufficientBalance() {
+        lastLiveSource = liveSource()
         topUpEntrySource = insufficientBalanceTopUpEntrySource()
         setPendingTopUpReturnRoute(
             topUpReturnTargetForInsufficientBalance(
@@ -1484,7 +1515,7 @@ private fun ImageToVideoHomeScreen(
         }
     }
     DisposableEffect(startupSession.userId, startupSession.epoch) {
-        liveViewModel.bind("${startupSession.userId}:${startupSession.epoch}", startupSession.userId, liveGateway, repository)
+        liveViewModel.bind("${startupSession.userId}:${startupSession.epoch}", startupSession.userId, liveGateway, repository, analytics = liveAnalytics)
         onDispose {
             liveSheetId?.let(topUpPaymentController::revokeLivePresentation)
             if ((localContext as? Activity)?.isChangingConfigurations != true) liveViewModel.release()
@@ -1858,16 +1889,27 @@ private fun ImageToVideoHomeScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val liveRoomContext = liveViewModel.room?.analyticsProperties().orEmpty()
+    val trackedPage = when {
+        showLiveHistory || showDramaHistory -> null // Child history screens own page lifecycle.
+        destination == ImageToVideoDestination.Templates && renderedNavigation == 4 -> null // Discovery owns home/rank/all pages.
+        liveViewModel.room != null -> "live_room"
+        showWalletRecords -> "records"
+        showTemplateSubscription -> "subscription"
+        else -> analyticsPageName(destination, selectedNavigation, selectedResultTask != null)
+    }
     TrackAnalyticsPage(
-        pageName = if (showTemplateSubscription) "subscription" else analyticsPageName(destination, selectedNavigation, selectedResultTask != null),
-        tracker = analytics,
-        userId = backendState.profileId.takeIf(String::isNotBlank),
-        parameters = if (!showTemplateSubscription && analyticsPageName(destination, selectedNavigation, selectedResultTask != null) == "purchase") {
-            mapOf("entry_source" to topUpEntrySource)
-        } else if (showTemplateSubscription || destination == ImageToVideoDestination.Subscription) {
-            mapOf("trigger" to subscriptionEntrySource, "entry_source" to subscriptionEntrySource)
-        } else emptyMap(),
+        pageName = trackedPage, tracker = analytics, userId = startupSession.userId,
+        product = trackedPage in setOf("home", "live", "profile", "records", "live_room", "purchase", "short_drama_player"),
+        parameters = buildMap {
+            put("page_variant", when(trackedPage) { "live_room" -> "live_room"; "short_drama_player" -> "short_drama_player"; "records" -> "record"; "profile" -> "my"; else -> "tabs" })
+            put("source", if (trackedPage == "live_room") liveEntrySource else liveSource())
+            if (trackedPage == "live_room") putAll(liveRoomContext)
+            if (trackedPage == "purchase") put("entry_source", topUpEntrySource)
+            if (trackedPage == "subscription") { put("trigger", subscriptionEntrySource); put("entry_source", subscriptionEntrySource) }
+        },
     )
+    TrackLiveSheetExposure(liveSheetId.takeIf { liveViewModel.room != null }, analytics, startupSession.userId)
 
     TrackDramaCommercePresentation(
         analytics = dramaAnalytics,
@@ -1889,7 +1931,7 @@ private fun ImageToVideoHomeScreen(
         if (route != null) { selectedNavigation = route.selectedNavigation; destination = route.destination; setPendingTopUpReturnRoute(null) }
     }
 
-    CompositionLocalProvider(LocalShortMenuVisible provides shortMenuEnabled, LocalLiveMenuVisible provides liveMenuEnabled, LocalDramaAnalytics provides dramaAnalytics) {
+    CompositionLocalProvider(LocalShortMenuVisible provides shortMenuEnabled, LocalLiveMenuVisible provides liveMenuEnabled, LocalDramaAnalytics provides dramaAnalytics, LocalLiveAnalytics provides liveAnalytics, LocalLiveSource provides liveSource()) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1901,11 +1943,11 @@ private fun ImageToVideoHomeScreen(
     ) {
         BackgroundGlow()
         if (showLiveHistory) {
-            key("live-history:$dramaOwnerKey") { LiveHistoryScreen(liveGateway,onBack={showLiveHistory=false}) }
+            key("live-history:$dramaOwnerKey") { LiveHistoryScreen(liveGateway,onBack={showLiveHistory=false}, source=liveEntrySource) }
             return@Box
         }
         if (showDramaHistory) {
-            key(dramaOwnerKey) { DramaHistoryScreen(homeFeedGateway,onBack={showDramaHistory=false},onOpen={id,episode ->
+            key(dramaOwnerKey) { DramaHistoryScreen(homeFeedGateway,onBack={showDramaHistory=false},source=dramaHistorySource,onOpen={id,episode ->
                 dramaNavigationSerial++;selectedDramaId=id;selectedDramaEpisodeId=episode;showDramaHistory=false;destination=ImageToVideoDestination.ShortDramaPlayer
             }) }
             return@Box
@@ -1918,19 +1960,19 @@ private fun ImageToVideoHomeScreen(
                 visible = destination == ImageToVideoDestination.Templates && renderedNavigation == 0 && liveViewModel.room == null,
                 playbackViewModel = dramaViewModel, ownerKey = dramaOwnerKey, userId = startupSession.userId,
                 feedViewModel = homeFeedViewModel,
-                onOpenLive = { item -> liveViewModel.open(LivePersona(item.resourceId, item.title, item.coverUrl)) },
+                onOpenLive = { item -> openLivePersona(LivePersona(item.resourceId, item.title, item.coverUrl), "home") },
                 onOpenDrama = { dramaAnalytics.entrySource="home_short_drama"; dramaAnalytics.dramaId=it;
                     dramaNavigationSerial++; selectedDramaId = it; selectedDramaEpisodeId=null; destination = ImageToVideoDestination.ShortDramaPlayer },
                 statusContent = { AttributionProfileRetry(authViewModel.attributionProfileRetryRequired, authViewModel::retryProfileRefresh) },
                 onSettings = { navigateFromBottomNavigation(3) },
                 onSubscription = ::navigateFromVipBadge, onBalance = ::navigateFromBalanceBadge,
-                onPreviewSubscription = { dramaAnalytics.entrySource="home_short_drama"; subscriptionEntrySource="short_drama_preview";showTemplateSubscription=true },
-                onPreviewTopUp = { dramaAnalytics.entrySource="home_short_drama"; navigateFromBalanceBadge();topUpEntrySource="short_drama_unlock" },
+                onPreviewSubscription = { dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; subscriptionEntrySource="short_drama_preview";showTemplateSubscription=true },
+                onPreviewTopUp = { dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; navigateToBalanceRecharge();topUpEntrySource="short_drama_unlock" },
                 onPreviewWatch = { drama, episode, amount, sufficient ->
-                    dramaAnalytics.entrySource="home_short_drama"; dramaAnalytics.dramaId=drama; dramaAnalytics.episodeId=episode
+                    dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; dramaAnalytics.dramaId=drama; dramaAnalytics.episodeId=episode
                     dramaAnalytics.event("short_drama_unlock_click", mapOf("drama_id" to drama, "episode_id" to episode, "page" to "home", "price" to amount, "balance" to backendState.diamondBalance))
                     dramaNavigationSerial++; selectedDramaId=drama; selectedDramaEpisodeId=episode
-                    val controller=dramaViewModel.bind(dramaOwnerKey,startupSession.userId,drama,homeFeedGateway)
+                    val controller=dramaViewModel.bind(dramaOwnerKey,startupSession.userId,drama,homeFeedGateway,analytics=dramaAnalytics,analyticsPage="short_drama_player")
                     dramaViewModel.openRequest(controller,"$dramaOwnerKey:$dramaNavigationSerial",drama,episode,
                         confirmedAmount=amount.takeIf { sufficient })
                     destination=ImageToVideoDestination.ShortDramaPlayer
@@ -1953,20 +1995,33 @@ private fun ImageToVideoHomeScreen(
                         liveViewModel.loading, liveViewModel.error?.let { context.getString(R.string.live_request_error) },
                         liveViewModel.hasMore, emptyList(), null, onCategory = {},
                         onRefresh = liveViewModel::refresh, onMore = { if(liveViewModel.error != null) liveViewModel.retry() else liveViewModel.more() },
-                        onOpen = { item -> liveViewModel.personas.firstOrNull { it.id == item.id }?.let(liveViewModel::open) },
+                        onOpen = { item -> liveViewModel.personas.firstOrNull { it.id == item.id }?.let { openLivePersona(it, "live") } },
                         onBalance = ::navigateFromBalanceBadge, onProfile = { navigateFromBottomNavigation(3) },
                         balance = backendState.diamondBalance, bottomBar = { BottomNavigation(6,::navigateFromBottomNavigation) },
                     )
                 } else if (renderedNavigation == 4) {
                     dramaSaveableState.SaveableStateProvider("short:$dramaOwnerKey") { ShortDramaDiscoveryScreen(homeFeedGateway, backendState.diamondBalance, backendState.isVip,
                         onSettings={navigateFromBottomNavigation(3)},onSubscription=::navigateFromVipBadge,onBalance=::navigateFromBalanceBadge,
-                        onNavigation=::navigateFromBottomNavigation,onHistory={showDramaHistory=true},
+                        onNavigation=::navigateFromBottomNavigation,onHistory={
+                            dramaHistorySource="short"
+                            dramaAnalytics.event("feature_click",mapOf("action" to "short_history_open","page_name" to "short","page_variant" to "short_home","source" to "short"))
+                            showDramaHistory=true
+                        },
                         onOpen={id,episode -> dramaAnalytics.dramaId=id;dramaAnalytics.episodeId=episode;dramaNavigationSerial++;selectedDramaId=id;selectedDramaEpisodeId=episode;destination=ImageToVideoDestination.ShortDramaPlayer},
                         detailGateway=homeFeedGateway) }
                 } else if (renderedNavigation != 0) {
                     TemplateBrowserScreen(
-                        onWatchHistory = { showDramaHistory=true },
-                        onLiveHistory = { showLiveHistory=true },
+                        onWatchHistory = {
+                            dramaHistorySource=liveSource()
+                            dramaAnalytics.event("feature_click",mapOf("action" to "short_history_open","page_name" to "profile","page_variant" to "my","source" to dramaHistorySource))
+                            showDramaHistory=true
+                        },
+                        onLiveHistory = {
+                            liveEntrySource=liveSource()
+                            liveAnalytics.event("feature_click", mapOf("action" to "live_history_open", "page_name" to "profile", "page_variant" to "my", "source" to liveEntrySource))
+                            showLiveHistory=true
+                        },
+                        onRecordsVisibilityChanged = { showWalletRecords=it },
                         topUpShowVipBadge = topUpEntrySource != "short_drama_unlock",
                         loadDiamondHistory = {
                             if (!ownsTaskSession()) throw CancellationException("Session changed")
@@ -2220,7 +2275,7 @@ private fun ImageToVideoHomeScreen(
                     }
                 }
             }, rechargeVisible = liveSheetId != null, rating = liveViewModel.selectedPersona?.rating?.toString(),
-                ratingCount = liveViewModel.selectedPersona?.ratingCount,
+                ratingCount = liveViewModel.selectedPersona?.ratingCount, source = liveEntrySource,
                 availableBalance = backendState.liveAvailableBalance())
         }
         if (liveSheetId != null && liveViewModel.room != null) {
@@ -2244,7 +2299,7 @@ private fun ImageToVideoHomeScreen(
                     } ?: context.getString(R.string.live_request_error)
                     else -> null
                 }, onSelect = topUpPaymentController::selectProduct,
-                onBuy = { (localContext as? Activity)?.let { topUpPaymentController.prepare(it,if(controller.state.privateActive) "live_gift" else "live_private") } },
+                onBuy = { (localContext as? Activity)?.let { topUpPaymentController.prepare(it,"live_gift") } },
                 onClose = {
                     liveSheetId?.let(topUpPaymentController::revokeLivePresentation); liveSheetId = null
                     controller.rechargeDismissed()
@@ -2336,6 +2391,7 @@ private fun TemplateBrowserScreen(
     onWatchHistory: () -> Unit = {},
     onLiveHistory: () -> Unit = {},
     topUpShowVipBadge: Boolean = true,
+    onRecordsVisibilityChanged: (Boolean) -> Unit = {},
 ) {
     if (selectedNavigation == 2) {
         TopUpScreen(
@@ -2366,6 +2422,7 @@ private fun TemplateBrowserScreen(
         MeScreen(
             onWatchHistory = onWatchHistory,
             onLiveHistory = onLiveHistory,
+            onRecordsVisibilityChanged = onRecordsVisibilityChanged,
             loadDiamondHistory = loadDiamondHistory,
             selectedNavigation = selectedNavigation,
             onConversationLog = onConversationLog,
@@ -2835,9 +2892,16 @@ private fun MeScreen(
     loadDiamondHistory: suspend (Int) -> List<yumo.achat.core.backend.WalletTransaction> = { emptyList() },
     onWatchHistory: () -> Unit = {},
     onLiveHistory: () -> Unit = {},
+    onRecordsVisibilityChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     var activeModule by rememberSaveable { mutableStateOf<String?>(null) }
+    DisposableEffect(activeModule) {
+        onRecordsVisibilityChanged(activeModule == "diamonds")
+        onDispose { onRecordsVisibilityChanged(false) }
+    }
+    val liveEvents = LocalLiveAnalytics.current
+    val sourceTab = LocalLiveSource.current
     BackHandler(activeModule != null) { activeModule = null }
     if (activeModule == "diamonds") {
         DiamondHistoryScreen(loadDiamondHistory, onBack = { activeModule = null })
@@ -2866,7 +2930,10 @@ private fun MeScreen(
                         MeMenuEntry.WatchHistory -> onWatchHistory()
                         MeMenuEntry.LiveHistory -> onLiveHistory()
                         MeMenuEntry.Feedback -> onFeedback()
-                        MeMenuEntry.DiamondHistory -> activeModule = "diamonds"
+                        MeMenuEntry.DiamondHistory -> {
+                            liveEvents.event("feature_click", mapOf("action" to "records_open", "page_name" to "profile", "page_variant" to "my", "source" to sourceTab))
+                            activeModule = "diamonds"
+                        }
                         MeMenuEntry.Privacy -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(BuildConfig.PRIVACY_POLICY_URL)))
                         MeMenuEntry.Terms -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(BuildConfig.TERMS_OF_SERVICE_URL)))
                         MeMenuEntry.Version -> Unit

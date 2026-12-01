@@ -98,6 +98,7 @@ internal fun diamondRecordTime(raw: String): String {
 
 @Composable
 internal fun DiamondHistoryScreen(loadPage: suspend (Int) -> List<WalletTransaction>, onBack: () -> Unit) {
+    val analytics = yumo.achat.app.ui.live.LocalLiveAnalytics.current
     var records by remember { mutableStateOf(emptyList<WalletTransaction>()) }
     var page by remember { mutableIntStateOf(1) }
     var hasMore by remember { mutableStateOf(true) }
@@ -105,14 +106,20 @@ internal fun DiamondHistoryScreen(loadPage: suspend (Int) -> List<WalletTransact
     var failed by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     LaunchedEffect(page, revision) {
+        val retryAttempt = failed
+        val operation = if (page == 1) "refresh" else "load_more"
         loading = true
         failed = false
         try {
             val result = loadPage(page)
             records = (if (page == 1) result else records + result).distinctBy { it.id }
             hasMore = result.size >= 20
+            analytics.event("records_load_result", mapOf("source" to "records", "operation" to operation, "is_retry" to retryAttempt, "is_success" to true))
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { failed = true }
+        catch (_: Exception) {
+            failed = true
+            analytics.event("records_load_result", mapOf("source" to "records", "operation" to operation, "is_retry" to retryAttempt, "is_success" to false, "fail_reason" to "unavailable"))
+        }
         finally { loading = false }
     }
     BackHandler(onBack = onBack)

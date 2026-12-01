@@ -27,6 +27,25 @@ import kotlinx.serialization.json.put
 import retrofit2.Response
 
 class AppAnalyticsHubTest {
+    @Test fun `product events only reach explicit product platforms while all remains unchanged`() {
+        val sinks = (yumo.achat.core.analytics.AnalyticsPlatform.entries.toList() + listOf(null)).map { candidate ->
+            object : AnalyticsSink {
+                override val platform: yumo.achat.core.analytics.AnalyticsPlatform? = candidate
+                val names = mutableListOf<String>()
+                override fun initialize() = Unit
+                override fun identify(userId: String?) = Unit
+                override fun event(name: String, parameters: Map<String, Any>) { names += name }
+            }
+        }
+        val hub = AppAnalyticsHub(BusinessEventQueue(8), sinks, scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+        hub.trackProduct("feature_click", userId = "owner")
+        hub.track("view_store", userId = "owner")
+        sinks.forEach { sink ->
+            val expected = if (sink.platform in setOf(yumo.achat.core.analytics.AnalyticsPlatform.THINKING_DATA, yumo.achat.core.analytics.AnalyticsPlatform.BACKEND)) listOf("feature_click", "view_store") else listOf("view_store")
+            assertEquals(expected, sink.names)
+        }
+    }
+
     @Test fun `failed frozen identity read skips event without inventing identity or consuming dedupe key`() {
         var storageFailed = true
         val sink = CountingSink()

@@ -20,6 +20,32 @@ class ShortDramaPlaybackController(
     private val wait: suspend (Long) -> Unit = { delay(it) },
 ) {
     internal val analyticsSession = DramaPlaybackEventSession()
+    internal var analytics:DramaAnalytics = DramaAnalytics(yumo.achat.core.analytics.NoOpEventTracker){null}
+    internal var analyticsPage:String = "short_drama_player"
+    internal var analyticsClock:()->Long = android.os.SystemClock::elapsedRealtime
+    private var analyticsRetry=false
+    private fun contentProperties(id:String?=episode?.episodeId):Map<String,Any> = buildMap {
+        dramaId?.let{put("drama_id",it)};id?.let{put("episode_id",it)}
+        put("entry_source",if(analyticsPage=="home")"home_short_drama"else analytics.entrySource)
+        put("page_name",analyticsPage);put("page_variant",analyticsPage)
+        put("source",if(analyticsPage=="home")"home"else analytics.source?:if(analytics.entrySource.startsWith("home_"))"home"else"short")
+    }
+    private fun finishViewing(reason:String) {
+        try {
+            val id=episode?.episodeId?:return
+            analyticsSession.finish(id,replaySerial,analyticsClock())?.let { analytics.event("short_drama_view_end",it+mapOf("end_reason" to reason)) }
+        }catch(_:Exception){ /* View summaries never block playback teardown. */ }
+    }
+    private suspend fun <T> loadOutcome(stage:String,operation:String="load",id:String?=episode?.episodeId,block:suspend ()->T):T {
+        val version=generation
+        val props=contentProperties(id)+mapOf("stage" to stage,"operation" to operation,"is_retry" to analyticsRetry)
+        try {
+            val result=block()
+            if(version==generation&&!closed&&currentCoroutineContext().isActive)analytics.event("short_drama_load_result",props+mapOf("is_success" to true))
+            return result
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){if(version==generation&&!closed&&currentCoroutineContext().isActive)analytics.event("short_drama_load_result",props+mapOf("is_success" to false,"fail_reason" to dramaOutcomeReason(e)));throw e}
+    }
     var detail by mutableStateOf<ShortDramaDetail?>(null); private set
     var episode by mutableStateOf<ShortDramaEpisode?>(null); private set
     var grant by mutableStateOf<DramaPlaybackGrant?>(null); private set
@@ -55,6 +81,7 @@ class ShortDramaPlaybackController(
         if (this.dramaId == dramaId && (loading || detail != null)) {
             if (preferredEpisodeId != null && preferredEpisodeId != episode?.episodeId) selectEpisode(preferredEpisodeId)
             else if (restartCompleted && completed && !loading) {
+                finishViewing("replay")
                 completed = false; seriesCompleted = false; playing = true
                 positionMs = 0; durationMs = 0; replaySerial++
                 media = null; subtitleMedia = null
@@ -62,6 +89,7 @@ class ShortDramaPlaybackController(
             }
             return
         }
+        finishViewing("drama_switch")
         this.dramaId = dramaId
         detail = null; episode = null
         switch { load(preferredEpisodeId) }
@@ -69,6 +97,7 @@ class ShortDramaPlaybackController(
     /** One explicit Home CTA authorizes only this episode and this quoted amount. */
     fun startConfirmedUnlock(dramaId: String, episodeId: String, confirmedAmount: Int) {
         if (closed || loading) return
+        if(this.dramaId!=dramaId||episode?.episodeId!=episodeId)finishViewing("episode_switch")
         this.dramaId = dramaId
         switch {
             fresh(episodeId)
@@ -123,12 +152,13 @@ class ShortDramaPlaybackController(
     }
     fun selectEpisode(id: String) {
         if (closed || episode?.episodeId == id) return
+        finishViewing("episode_switch")
         episode = detail?.episodes?.firstOrNull { it.episodeId == id }
         playing = true
         switch { load(id) }
     }
     private fun switch(block: suspend () -> Unit) {
-        rechargeEpisode=null;rechargeConfirmed=false
+        rechargeEpisode=null;rechargeConfirmed=false;analyticsRetry=false
         generation++; work?.cancel(); renewal?.cancel(); subtitleJob?.cancel(); subtitleVersion++
         grant = null; media = null; subtitleMedia = null; selectedSubtitleId = null
         resumeAfterMediaError = false; deferredPlay = false
@@ -143,12 +173,12 @@ class ShortDramaPlaybackController(
         work = scope.launch {
             try { block() } catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (version == generation && !closed) fail(e) }
-            finally { if (version == generation && !closed) { loading = false; scheduleRenewal(); continueAfterRecharge() } }
+            finally { if (version == generation && !closed) { loading = false; analyticsRetry=false; scheduleRenewal(); continueAfterRecharge() } }
         }
     }
     private suspend fun fresh(id: String?) {
         val version = generation
-        val result = HomeLoadDiagnostics.timed("full_detail") {gateway.shortDramaDetail(requireNotNull(dramaId))}
+        val result = loadOutcome("detail",id=id){HomeLoadDiagnostics.timed("full_detail") {gateway.shortDramaDetail(requireNotNull(dramaId))}}
         ensureCurrent(version)
         detail = result
         episode = result.episodes.firstOrNull { it.episodeId == id } ?: if (id == null) result.episodes.minByOrNull { it.episodeNumber } else null
@@ -161,8 +191,10 @@ class ShortDramaPlaybackController(
         deferredPlay = false
         if (grant != null) { refresh(); return }
         val version = generation
-        val result = HomeLoadDiagnostics.timed("full_authorization") {gateway.playDramaEpisode(requireNotNull(dramaId),e.episodeId)}
-        ensureCurrent(version); validateExpiry(result.expiresAt); grant = result
+        val result = loadOutcome("authorization","authorize",e.episodeId){
+            HomeLoadDiagnostics.timed("full_authorization") {gateway.playDramaEpisode(requireNotNull(dramaId),e.episodeId)}.also{ensureCurrent(version);validateExpiry(it.expiresAt)}
+        }
+        grant = result
         resolve(result)
     }
     private suspend fun resolve(value: DramaPlaybackGrant) {
@@ -173,12 +205,14 @@ class ShortDramaPlaybackController(
         val track=value.subtitles.firstOrNull {it.trackId==selectedSubtitleId} ?: value.subtitles.firstOrNull()
         selectedSubtitleId=track?.trackId
         if(track==null)subtitleMedia=null
-        val resolved = HomeLoadDiagnostics.timed("full_resolver") {gateway.resolveDramaMedia(value.mediaResolver)}
-        ensureCurrent(version); validateExpiry(resolved.expiresAt); media = resolved
+        val resolved = loadOutcome("media","resolve"){
+            HomeLoadDiagnostics.timed("full_resolver") {gateway.resolveDramaMedia(value.mediaResolver)}.also{ensureCurrent(version);validateExpiry(it.expiresAt)}
+        }
+        media = resolved
         action = DramaPlaybackAction.None
         if (track != null && subtitleSerial==subtitleVersion && selectedSubtitleId==track.trackId) {
             try {
-                val resolvedSubtitle = gateway.resolveDramaSubtitle(track.resolverUrl)
+                val resolvedSubtitle = loadOutcome("subtitle","resolve"){gateway.resolveDramaSubtitle(track.resolverUrl).also{ensureCurrent(version);validateExpiry(it.expiresAt)}}
                 ensureCurrent(version)
                 if (subtitleSerial == subtitleVersion && selectedSubtitleId==track.trackId) { validateExpiry(resolvedSubtitle.expiresAt); subtitleMedia = resolvedSubtitle }
             } catch (e: CancellationException) { throw e }
@@ -189,11 +223,13 @@ class ShortDramaPlaybackController(
         val version = generation
         val previous = requireNotNull(grant)
         val previousExpiry = listOfNotNull(previous.expiresAt, media?.expiresAt, subtitleMedia?.expiresAt).minOf { validateExpiry(it, allowExpired = true) }
-        val result = gateway.refreshDramaGrant(previous.grant)
-        ensureCurrent(version)
-        val expiry = validateExpiry(result.expiresAt)
-        if (expiry <= validateExpiry(previous.expiresAt, allowExpired = true) && expiry - now() <= 20_000) {
-            throw HomeFeedServiceException("DRAMA_REFRESH_NOT_EXTENDED")
+        val result = loadOutcome("authorization","refresh"){
+            gateway.refreshDramaGrant(previous.grant).also{value->
+                ensureCurrent(version)
+                val expiry=validateExpiry(value.expiresAt)
+                if(expiry<=validateExpiry(previous.expiresAt,allowExpired=true)&&expiry-now()<=20_000)
+                    throw HomeFeedServiceException("DRAMA_REFRESH_NOT_EXTENDED")
+            }
         }
         grant = result; resolve(result)
         val effectiveExpiry = listOfNotNull(result.expiresAt, media?.expiresAt, subtitleMedia?.expiresAt).minOf { validateExpiry(it) }
@@ -204,6 +240,7 @@ class ShortDramaPlaybackController(
     fun retry() {
         if (closed || loading) return
         val intent = pendingUnlock
+        analyticsRetry=true
         launch {
             when { intent != null -> unlock(intent); grant != null -> refresh(); else -> load(episode?.episodeId) }
             if (resumeAfterMediaError && media != null && action == DramaPlaybackAction.None) {
@@ -222,8 +259,17 @@ class ShortDramaPlaybackController(
     }
     private suspend fun unlock(intent: DramaUnlockIntent) {
         val version = generation
+        val request=dramaRequestId(intent.idempotencyKey)
+        val props=contentProperties(intent.episodeId)+mapOf("drama_id" to intent.dramaId,"request_id" to request,"diamond_cost" to intent.amount.toLong(),"price_source" to "episode_quote","is_retry" to analyticsRetry)
+        fun outcome(status:String,reason:String?=null){if(version==generation&&!closed)analytics.event("short_drama_unlock_result",props+buildMap<String,Any>{put("status",status);reason?.let{put("fail_reason",it)}},"short_unlock:$request:$status:${reason.orEmpty()}")}
         try { gateway.unlockDramaEpisode(intent.dramaId,intent.episodeId,intent.amount,intent.idempotencyKey) }
-        catch (e: HomeFeedServiceException) {
+        catch(e:CancellationException){throw e}
+        catch(e:Exception){
+            val reason=dramaOutcomeReason(e)
+            val reliable=e is HomeFeedServiceException&&(e.statusCode==0||(e.statusCode in 400..499&&e.statusCode !in setOf(408,429)))
+            val denied=reason in setOf("price_changed","became_free","insufficient","conflict")||(e is HomeFeedServiceException&&e.code in setOf("VIP_REQUIRED","VIP_EXPIRED","EPISODE_UNAVAILABLE","NOT_FOUND","CONTENT_UNAVAILABLE"))
+            outcome(if(reliable&&denied)"rejected"else"unknown",reason)
+            if(e !is HomeFeedServiceException)throw e
             ensureCurrent(version)
             if (e.code == "PRICE_CHANGED" || e.code == "EPISODE_FREE") {
                 unlockStore.clear(intent); pendingUnlock = null; fresh(intent.episodeId)
@@ -233,7 +279,7 @@ class ShortDramaPlaybackController(
             }
             throw e
         }
-        ensureCurrent(version); unlockSuccessSerial++
+        ensureCurrent(version); outcome("success"); unlockSuccessSerial++
         unlockStore.clear(intent); pendingUnlock = null
         fresh(intent.episodeId); playIfAllowed()
     }
@@ -246,7 +292,7 @@ class ShortDramaPlaybackController(
         val track = grant?.subtitles?.firstOrNull { it.trackId == id } ?: return
         subtitleJob = scope.launch {
             try {
-                val result = gateway.resolveDramaSubtitle(track.resolverUrl)
+                val result = loadOutcome("subtitle","select"){gateway.resolveDramaSubtitle(track.resolverUrl).also{ensureCurrent(version);validateExpiry(it.expiresAt)}}
                 ensureCurrent(version); if (serial == subtitleVersion) { validateExpiry(result.expiresAt); subtitleMedia = result }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
@@ -286,7 +332,10 @@ class ShortDramaPlaybackController(
         if (!allowExpired && expiry <= now()) throw HomeFeedServiceException("DRAMA_EXPIRED")
         return expiry
     }
-    internal fun reportSubtitleError(){if(!closed)subtitleFailed()}
+    internal fun reportSubtitleError(){if(!closed){
+        analytics.event("short_drama_load_result",contentProperties()+mapOf("stage" to "subtitle","operation" to "prepare","is_retry" to analyticsRetry,"is_success" to false,"fail_reason" to "unavailable"))
+        subtitleFailed()
+    }}
     private fun subtitleFailed() {
         subtitleMedia = null; selectedSubtitleId = null
         errorCode = "DRAMA_SUBTITLE_ERROR"; action = DramaPlaybackAction.Retry
@@ -344,5 +393,21 @@ class ShortDramaPlaybackController(
     fun setMuted(value: Boolean) { muted = value }
     @JvmName("changeSpeed")
     fun setSpeed(value: Float) { if (value.isFinite() && value in 0.25f..3f) speed = value }
-    fun close() { closed = true; generation++; work?.cancel(); renewal?.cancel(); subtitleJob?.cancel(); grant = null; media = null; subtitleMedia = null }
+    fun close() { finishViewing("exit");closed = true; generation++; work?.cancel(); renewal?.cancel(); subtitleJob?.cancel(); grant = null; media = null; subtitleMedia = null }
+}
+
+internal fun dramaOutcomeReason(error:Exception):String {
+    val status=(error as? AchatBackendHttpException)?.statusCode
+    if(status!=null&&status>=500)return "server"
+    if(status==408)return "network"
+    if(status==429)return "unavailable"
+    return when((error as? HomeFeedServiceException)?.code){
+    "PRICE_CHANGED"->"price_changed"
+    "EPISODE_FREE"->"became_free"
+    "INSUFFICIENT_BALANCE"->"insufficient"
+    "IDEMPOTENCY_CONFLICT","CONFLICT"->"conflict"
+    "HOME_NETWORK_ERROR"->"network"
+    "DRAMA_MEDIA_ERROR","DRAMA_SUBTITLE_ERROR","VIP_REQUIRED","VIP_EXPIRED","GRANT_DENIED","CONTENT_UNAVAILABLE","MEDIA_UNAVAILABLE","DRAMA_UNAVAILABLE","EPISODE_UNAVAILABLE","NOT_FOUND","DRAMA_EXPIRED","DRAMA_INVALID_EXPIRY","DRAMA_REFRESH_NOT_EXTENDED"->"unavailable"
+    else->"unknown"
+}
 }

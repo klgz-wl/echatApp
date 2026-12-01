@@ -27,7 +27,7 @@ class ShortDramaPlaybackControllerTest {
         var mediaResolverHeld:CompletableDeferred<Unit>?=null
         var offeredSubtitles=listOf(DramaSubtitle("en","en","English","vtt","subtitle"))
         var amount: Int? = 5; var reason = "EPISODE_LOCKED"
-        var unlocked = true; var failure: String? = null; var playFailure = false
+        var unlocked = true; var failure: String? = null; var failureStatus = 0; var playFailure = false
         val keys = mutableListOf<String>()
         var held: CompletableDeferred<Unit>? = null
         override suspend fun shortDramaDetail(dramaId: String): ShortDramaDetail { detailHeld?.await(); return ShortDramaDetail(dramaId,"Drama","", emptyList(),listOf(ShortDramaEpisode("a",3,"A",amount,false,unlocked,reason),ShortDramaEpisode("b",4,"B",if(nextReason=="allowed")0 else 5,nextReason=="VIP_REQUIRED",nextReason=="allowed",nextReason)),2) }
@@ -36,7 +36,7 @@ class ShortDramaPlaybackControllerTest {
         override suspend fun refreshDramaGrant(grant: String): DramaPlaybackGrant { refreshes++; refreshFailure?.let { throw HomeFeedServiceException(it) }; return grant(grant) }
         override suspend fun resolveDramaMedia(resolverUrl: String):ResolvedDramaPreview {mediaResolverHeld?.await();return ResolvedDramaPreview(resolverUrl,mediaExpiry ?: expiry)}
         override suspend fun resolveDramaSubtitle(resolverUrl: String): ResolvedDramaPreview { if (subtitleFailure) error("subtitle failure"); return ResolvedDramaPreview(resolverUrl,subtitleExpiry ?: expiry) }
-        override suspend fun unlockDramaEpisode(dramaId: String, episodeId: String, confirmedAmount: Int, idempotencyKey: String) { keys += idempotencyKey; unlockHeld?.await(); failure?.let { throw HomeFeedServiceException(it) }; unlocked = true }
+        override suspend fun unlockDramaEpisode(dramaId: String, episodeId: String, confirmedAmount: Int, idempotencyKey: String) { keys += idempotencyKey; unlockHeld?.await(); failure?.let { throw HomeFeedServiceException(it,failureStatus) }; unlocked = true }
         override suspend fun homeFeed(requestId: String): HomeFeedBatch = error("unused")
         override suspend fun acknowledgeHomeFeed(batchId: String, displayedThroughIndex: Int, idempotencyKey: String) = Unit
         override suspend fun resolveDramaPreview(resolverUrl: String) = resolveDramaMedia(resolverUrl)
@@ -374,4 +374,95 @@ class ShortDramaPlaybackControllerTest {
         c.close(); scope.cancel()
     }
 
+    private class OutcomeEvents : yumo.achat.core.analytics.EventTracker {
+        val values=mutableListOf<Pair<String,Map<String,Any>>>()
+        override fun track(name:String,parameters:Map<String,Any>,userId:String?,onceKey:String?){values+=name to parameters}
+    }
+    @Test fun outcomeUnlockUnknownRetryPreservesOriginalDigestAndQuote() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        try {
+            val gateway=Gateway().apply{unlocked=false;failure="HOME_NETWORK_ERROR"};val events=OutcomeEvents()
+            val c=ShortDramaPlaybackController(gateway,scope,Store()).apply{analytics=DramaAnalytics(events){"user"}}
+            c.startConfirmedUnlock("d","a",5);gateway.failure=null;c.retry()
+            val results=events.values.filter{it.first=="short_drama_unlock_result"}.map{it.second}
+            assertEquals(listOf("unknown","success"),results.map{it["status"]})
+            assertEquals(results.first()["request_id"],results.last()["request_id"])
+            assertTrue(results.first()["request_id"].toString().matches(Regex("[0-9a-f]{64}")))
+            assertTrue(results.all{it["diamond_cost"]==5L})
+            assertEquals(listOf("key1","key1"),gateway.keys)
+        } finally {scope.cancel()}
+    }
+    @Test fun outcomeStagesDoNotTreatSubtitleOrMediaFailureAsSuccessfulReadiness() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        try {
+            val gateway=Gateway().apply{subtitleFailure=true};val events=OutcomeEvents()
+            val c=ShortDramaPlaybackController(gateway,scope,Store()).apply{analytics=DramaAnalytics(events){"user"}}
+            c.start("d")
+            val stages=events.values.filter{it.first=="short_drama_load_result"}.map{it.second}
+            assertTrue(stages.any{it["stage"]=="detail"&&it["is_success"]==true})
+            assertTrue(stages.any{it["stage"]=="authorization"&&it["is_success"]==true})
+            assertTrue(stages.any{it["stage"]=="media"&&it["is_success"]==true})
+            assertTrue(stages.any{it["stage"]=="subtitle"&&it["is_success"]==false})
+            assertTrue(stages.none{it.values.any{value->value.toString().contains("media/")||value.toString().contains("subtitle failure")}})
+            assertNotNull(c.media)
+        } finally {scope.cancel()}
+    }
+    @Test fun outcomeSummaryWaitsForRealEpisodeExitAndPreservesOriginalViewContext() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        try {
+            val events=OutcomeEvents();val g=Gateway()
+            val helper=DramaAnalytics(events){"user"}.apply{entrySource="short_history"}
+            val c=ShortDramaPlaybackController(g,scope,Store()).apply{analytics=helper;analyticsClock={600}}
+            c.start("d")
+            val view=c.analyticsSession.identity("a",0)
+            c.analyticsSession.capture(mapOf("drama_id" to "d","episode_id" to "a","entry_source" to "short_history","page_name" to "short_drama_player"))
+            c.analyticsSession.started("a",0);c.analyticsSession.playing("a",0,true,100)
+            c.analyticsSession.playing("a",0,false,400)
+            c.setVisible(false);c.setVisible(true)
+            assertEquals(view,c.analyticsSession.identity("a",0))
+            assertTrue(events.values.none{it.first=="short_drama_view_end"})
+            helper.entrySource="short_all";c.selectEpisode("b")
+            val summary=events.values.single{it.first=="short_drama_view_end"}.second
+            assertEquals(view,summary["play_session_id"]);assertEquals("a",summary["episode_id"])
+            assertEquals("short_history",summary["entry_source"]);assertEquals(300L,summary["watch_duration_ms"])
+            assertEquals("episode_switch",summary["end_reason"])
+        } finally {scope.cancel()}
+    }
+    @Test fun outcomeTransportCannotAssertDefinitiveUnlockRejectionFromCodeAlone() {
+        for((status,code) in listOf(500 to "PRICE_CHANGED",408 to "INSUFFICIENT_BALANCE",429 to "EPISODE_FREE")){
+            val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+            try {
+                val events=OutcomeEvents();val store=Store();val gateway=Gateway().apply{unlocked=false;failure=code;failureStatus=status}
+                val c=ShortDramaPlaybackController(gateway,scope,store).apply{analytics=DramaAnalytics(events){"user"}}
+                c.startConfirmedUnlock("d","a",5)
+                val result=events.values.single{it.first=="short_drama_unlock_result"}.second
+                assertEquals("unknown",result["status"])
+                assertEquals(1,gateway.keys.size)
+                if(status==408)assertEquals("key1",store.value!!.idempotencyKey)
+            }finally{scope.cancel()}
+        }
+    }
+    @Test fun outcomeDeterministicUnlockDenialKeepsOriginalQuoteAndControlledReason() {
+        for((status,code,reason) in listOf(Triple(0,"PRICE_CHANGED","price_changed"),Triple(402,"INSUFFICIENT_BALANCE","insufficient"),Triple(409,"EPISODE_FREE","became_free"))){
+            val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+            try {
+                val events=OutcomeEvents();val gateway=Gateway().apply{unlocked=false;failure=code;failureStatus=status}
+                val c=ShortDramaPlaybackController(gateway,scope,Store()).apply{analytics=DramaAnalytics(events){"user"}}
+                c.startConfirmedUnlock("d","a",5)
+                val result=events.values.single{it.first=="short_drama_unlock_result"}.second
+                assertEquals("rejected",result["status"]);assertEquals(reason,result["fail_reason"])
+                assertEquals(5L,result["diamond_cost"])
+            }finally{scope.cancel()}
+        }
+    }
+    @Test fun outcomeCancelledOldDetailNeverLeaksIntoNewDrama()=runBlocking {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        try {
+            val hold=CompletableDeferred<Unit>();val gateway=Gateway().apply{detailHeld=hold};val events=OutcomeEvents()
+            val c=ShortDramaPlaybackController(gateway,scope,Store()).apply{analytics=DramaAnalytics(events){"user"}}
+            c.start("old");c.start("new");hold.complete(Unit);yield()
+            val loads=events.values.filter{it.first=="short_drama_load_result"}
+            assertTrue(loads.isNotEmpty());assertTrue(loads.all{it.second["drama_id"]=="new"})
+        }finally{scope.cancel()}
+    }
 }

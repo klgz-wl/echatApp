@@ -22,6 +22,7 @@ internal fun appsFlyerCollectionAllowed(enabled: Boolean, canCollect: Boolean): 
 @Singleton
 class AppsFlyerAnalytics @Inject constructor(@ApplicationContext private val context: Context,
     private val config: AppsFlyerConfig) : AnalyticsSink, AttributionIdProvider, ConversionSource {
+    override val platform = yumo.achat.core.analytics.AnalyticsPlatform.APPS_FLYER
     @Volatile private var ready = false
     @Volatile private var started = false
     @Volatile private var sdkMediaObserved = config.restoredAttribution?.data?.isMediaAttribution() == true

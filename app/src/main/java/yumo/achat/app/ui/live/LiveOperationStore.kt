@@ -39,20 +39,31 @@ internal fun liveTimestamp(millis:Long)=SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.
 internal fun liveDeadline(elapsed:Long,server:String,expires:String)=elapsed+(liveTime(expires)-liveTime(server)).coerceAtLeast(0)
 
 /** Resolve an already attempted gift with its original visit and exact body; never substitutes a new room. */
-internal suspend fun recoverPendingLiveGifts(gateway:yumo.achat.core.live.LiveGateway,store:LiveOperationStore){
+internal suspend fun recoverPendingLiveGifts(gateway:yumo.achat.core.live.LiveGateway,store:LiveOperationStore,analytics:LiveAnalytics=LiveAnalytics.None){
  for(key in store.keys().filter{it.endsWith(":gift")}){
   val pending=org.json.JSONObject(store.read(key)?:continue)
   val visit=yumo.achat.core.live.LiveParsers.string(pending,"visit")
   val body=pending.getJSONObject("body")
+  val digest=runCatching{liveRequestId(body.getString("idempotency_key"))}.getOrNull()
+  val properties=runCatching{liveOperationAnalyticsProperties(store,key.removeSuffix(":gift"))+buildMap<String,Any>{
+   put("visit_id",visit);digest?.let{put("request_id",it)};put("gift_id",body.getString("gift_id"));put("is_retry",true)
+   if(pending.has("price")){put("diamond_cost",pending.getLong("price"));put("price_source","catalog_quote")}
+   body.optString("session_id").takeIf{it.isNotBlank()}?.let{put("live_session_id",it);put("room_mode","private")}
+  }}.getOrDefault(emptyMap())
+  var accepted=false
   try{
    val data=gateway.request("POST","/visual-live/visits/${java.net.URLEncoder.encode(visit,"UTF-8")}/gifts",body)
    yumo.achat.core.live.LiveParsers.string(data,"charge_id");yumo.achat.core.live.LiveParsers.string(data,"event_id")
+   accepted=true
+   analytics.event("live_gift_result",properties+mapOf("status" to "accepted","charge_id" to data.getString("charge_id")),"live_gift:$digest:accepted")
    val receipt=org.json.JSONObject(pending.toString()).put("response",data)
    val prefix=key.removeSuffix(":gift")
    store.save("$prefix:gift-receipt:${body.getString("idempotency_key")}",receipt.toString())
    store.remove(key)
-  }catch(e:yumo.achat.core.live.LiveServiceException){
-   if((e.httpStatus==402||e.code=="INSUFFICIENT_BALANCE")&&e.httpStatus!=408&&e.httpStatus<500)store.remove(key)else throw e
+  }catch(c:kotlinx.coroutines.CancellationException){throw c}catch(e:Exception){
+   val insufficient=e is yumo.achat.core.live.LiveServiceException&&liveReliableRejection(e)&&(e.httpStatus==402||e.code=="INSUFFICIENT_BALANCE")&&e.httpStatus!=408&&e.httpStatus<500
+   if(!accepted)analytics.event("live_gift_result",properties+mapOf("status" to if(insufficient)"rejected"else"unknown","fail_reason" to if(insufficient)"insufficient"else"unknown"))
+   if(e is yumo.achat.core.live.LiveServiceException&&(e.httpStatus==402||e.code=="INSUFFICIENT_BALANCE")&&e.httpStatus!=408&&e.httpStatus<500)store.remove(key)else throw e
   }
  }
 }
@@ -85,7 +96,8 @@ private fun markLiveClosure(store:LiveOperationStore,prefix:String,sessionId:Str
  check(proof.getString("session_id")==sessionId)
  proof.put(field,true);store.save(key,proof.toString());proof
 }
-internal suspend fun finishLiveClosure(gateway:yumo.achat.core.live.LiveGateway,store:LiveOperationStore,prefix:String,sessionId:String,entries:org.json.JSONArray){
+internal suspend fun finishLiveClosure(gateway:yumo.achat.core.live.LiveGateway,store:LiveOperationStore,prefix:String,sessionId:String,entries:org.json.JSONArray,analytics:LiveAnalytics=LiveAnalytics.None,analyticsProperties:Map<String,Any> = emptyMap()){
+ val eventProperties=liveOperationAnalyticsProperties(store,prefix)+analyticsProperties+mapOf("live_session_id" to sessionId,"room_mode" to "private")
  var proof=frozenLiveClosure(store,prefix,sessionId,entries)
  var endError:Exception?=null
  if(!proof.getBoolean("ended")){
@@ -100,6 +112,9 @@ internal suspend fun finishLiveClosure(gateway:yumo.achat.core.live.LiveGateway,
    proof=markLiveClosure(store,prefix,sessionId,"ended")
   }catch(c:kotlinx.coroutines.CancellationException){throw c}catch(e:Exception){endError=postError?:e}
  }
+ val endStatus=if(proof.getBoolean("ended"))"ended"else"unknown"
+ if(endStatus=="ended")analytics.event("live_private_result",eventProperties+mapOf("status" to "ended"),"live_private:$sessionId:ended")
+ analytics.event("live_private_end_result",eventProperties+buildMap<String,Any>{put("status",endStatus);if(endStatus=="ended")put("started_count",proof.getJSONArray("entries").length().toLong())},"live_private_end:$sessionId:$endStatus")
  // Reporting starts only after the original stop request and exact terminal lookup were attempted.
  var reportError:Exception?=null
  if(!proof.getBoolean("final_ack")){
@@ -124,26 +139,39 @@ internal suspend fun finishLiveClosure(gateway:yumo.achat.core.live.LiveGateway,
 }
 
 /** Cold-start cleanup only; never navigates, reopens media, or creates a fresh confirmation. */
-internal suspend fun recoverLiveOperations(gateway:yumo.achat.core.live.LiveGateway,store:LiveOperationStore) {
- recoverPendingLiveGifts(gateway,store)
+internal suspend fun recoverLiveOperations(gateway:yumo.achat.core.live.LiveGateway,store:LiveOperationStore,analytics:LiveAnalytics=LiveAnalytics.None) {
+ recoverPendingLiveGifts(gateway,store,analytics)
  fun encode(id:String)=java.net.URLEncoder.encode(id,"UTF-8").replace("+","%20")
  val prefixes=store.keys().filter{it.startsWith("room:")}.mapNotNull{key->
   listOf(":confirm",":session",":stopping",":report-session",":closure").firstOrNull{key.endsWith(it)}?.let{key.removeSuffix(it)}
  }.toSet()
  for(prefix in prefixes){
+  val properties=liveOperationAnalyticsProperties(store,prefix)
+  fun recordResult(status:String,extra:Map<String,Any> = emptyMap()){
+   val identity=properties["request_id"]?:prefix
+   analytics.event("live_private_result",properties+mapOf("status" to status)+extra,"live_private:$identity:$status")
+   if(status in setOf("cancelled","expired","local_cancelled","closed","rejected","unknown"))
+    analytics.event("live_private_end_result",properties+mapOf("status" to status)+extra,"live_private_end:$identity:$status")
+  }
+  suspend fun originalRequest(method:String,path:String,body:org.json.JSONObject):org.json.JSONObject = try {
+   gateway.request(method,path,body)
+  }catch(c:kotlinx.coroutines.CancellationException){throw c}catch(e:Exception){recordResult("unknown");throw e}
   var session=store.read("$prefix:closure")?.let{org.json.JSONObject(it).getString("session_id")}?:store.read("$prefix:session")?:store.read("$prefix:stopping")?:store.read("$prefix:report-session")
   if(session==null)store.read("$prefix:confirm")?.let{raw->
    val original=org.json.JSONObject(raw)
-   if(session==null&&releasePrivateUnavailable(store,prefix,original))return@let
-   val result=gateway.request("POST","/visual-live/private/intents",original)
+   if(releasePrivateUnavailable(store,prefix,original)){recordResult("rejected");return@let}
+   val result=originalRequest("POST","/visual-live/private/intents",original)
+   runCatching { val intent=yumo.achat.core.live.LiveParsers.intent(result)
+    recordResult(intent.status,buildMap{if(result.has("shortfall"))put("shortfall",intent.shortfall);intent.session?.let{put("live_session_id",it.id);put("room_mode","private")}})
+   }
    when(result.getString("status")){
     "completed"->session=result.getJSONObject("session").getString("id")
     "waiting_funds"->{
-     val cancelled=gateway.request("POST","/visual-live/private/intents/${encode(result.getString("intent_id"))}/cancel",org.json.JSONObject())
-     if(cancelled.getString("status")=="completed")session=gateway.request("POST","/visual-live/private/intents",original).getJSONObject("session").getString("id")
-     else check(cancelled.getString("status") in setOf("cancelled","expired"))
+     val cancelled=originalRequest("POST","/visual-live/private/intents/${encode(result.getString("intent_id"))}/cancel",org.json.JSONObject())
+     if(cancelled.getString("status")=="completed")session=originalRequest("POST","/visual-live/private/intents",original).getJSONObject("session").getString("id")
+     else {check(cancelled.getString("status") in setOf("cancelled","expired"));recordResult(cancelled.getString("status"))}
     }
-    "cancelled","expired"->Unit
+    "cancelled","expired"->recordResult(result.getString("status"))
     else->error("Unknown private intent")
    }
    // Keep a completed session durable before clearing its original confirmation.
@@ -153,7 +181,7 @@ internal suspend fun recoverLiveOperations(gateway:yumo.achat.core.live.LiveGate
   session?.let{id->
    val proof=store.read("$prefix:closure")?.let{org.json.JSONObject(it)}
    val entries=proof?.getJSONArray("entries")?:store.read("$prefix:entries")?.let{org.json.JSONArray(it)}?:store.read("$prefix:report")?.let{org.json.JSONObject(it).getJSONArray("entries")}?:org.json.JSONArray()
-   finishLiveClosure(gateway,store,prefix,id,entries)
+   finishLiveClosure(gateway,store,prefix,id,entries,analytics,properties)
   }
  }
 }
@@ -179,3 +207,21 @@ internal suspend fun sendLivePlaybackReport(
  }
  error("Live playback facts require reconciliation")
 }
+
+/** Best-effort snapshot of existing operation identity; never modifies the business ledger. */
+internal fun liveOperationAnalyticsProperties(store:LiveOperationStore,prefix:String):Map<String,Any> = try {
+ buildMap {
+  prefix.removePrefix("room:").substringBefore(':').takeIf{it.isNotBlank()}?.let{put("persona_id",it)}
+  put("room_mode","public")
+  val body=store.read("$prefix:confirm")?.let{org.json.JSONObject(it)}
+  val state=store.read("$prefix:confirm-state")?.let{org.json.JSONObject(it)}
+  (body?.optString("idempotency_key")?.takeIf{it.isNotBlank()}?:state?.optString("key")?.takeIf{it.isNotBlank()})?.let{put("request_id",liveRequestId(it))}
+  body?.optString("visit_id")?.takeIf{it.isNotBlank()}?.let{put("visit_id",it)}
+  store.read("$prefix:session")?.let{put("live_session_id",it);put("room_mode","private")}
+  store.read("$prefix:quote")?.let{raw->val q=org.json.JSONObject(raw)
+   for((field,key) in listOf("minute_price" to "minute_price","initial_minutes" to "initial_minutes","time_cost" to "time_cost","gift_cost" to "gift_cost","diamond_cost" to "total"))
+    if(q.has(key)&&q.opt(key) is Number)put(field,q.getLong(key))
+   put("price_source","server_quote")
+  }
+ }
+}catch(_:Exception){emptyMap()}

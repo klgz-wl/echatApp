@@ -7,7 +7,14 @@ import kotlinx.coroutines.withContext
 interface EventTracker {
     fun track(name: String, parameters: Map<String, Any> = emptyMap(), userId: String? = null,
         onceKey: String? = null)
+    /** Product telemetry is distinct from advertising/payment telemetry.
+     * Compatibility fallback for recording/adaptor trackers; production AppAnalyticsHub and
+     * BusinessEventQueue override this method and preserve PRODUCT through dispatch.
+     */
+    fun trackProduct(name: String, parameters: Map<String, Any> = emptyMap(), userId: String? = null,
+        onceKey: String? = null) { track(name, parameters, userId, onceKey) }
 }
+enum class AnalyticsScope { ALL, PRODUCT }
 enum class AnalyticsPlatform(val prefix: String) { FIREBASE("f"), APPS_FLYER("a"), THINKING_DATA("s"), BACKEND("z");
     fun eventName(name: String) = "${prefix}_$name"
 }

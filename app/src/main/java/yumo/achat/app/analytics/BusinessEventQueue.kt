@@ -3,6 +3,7 @@ package yumo.achat.app.analytics
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import yumo.achat.core.analytics.EventTracker
+import yumo.achat.core.analytics.AnalyticsScope
 import yumo.achat.core.analytics.businessRevenueParameters
 import java.util.UUID
 import java.security.MessageDigest
@@ -25,6 +26,7 @@ internal data class BusinessEvent(
     val userId: String?,
     val eventTime: Long,
     val dedupeKey: String? = null,
+    val scope: AnalyticsScope = AnalyticsScope.ALL,
 )
 
 internal class BusinessEventQueue(
@@ -40,8 +42,11 @@ internal class BusinessEventQueue(
     @Volatile var mode: String = "unknown"
     @Volatile var sessionId: String = UUID.randomUUID().toString()
 
+    override fun track(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) = enqueue(name, parameters, userId, onceKey, AnalyticsScope.ALL)
+    override fun trackProduct(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) = enqueue(name, parameters, userId, onceKey, AnalyticsScope.PRODUCT)
+
     @Synchronized
-    override fun track(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) {
+    private fun enqueue(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?, scope: AnalyticsScope) {
         if (name.isBlank()) return
         val dedupeKey = onceKey?.let { onceKey(userId, it) }
         if (dedupeKey != null && (dedupeKey in onceKeys || dedupeKey in inFlightKeys)) return
@@ -58,6 +63,7 @@ internal class BusinessEventQueue(
                 userId = userId,
                 eventTime = eventTime,
                 dedupeKey = dedupeKey,
+                scope = scope,
             ),
         ).isSuccess
         if (sent && dedupeKey != null) inFlightKeys += dedupeKey

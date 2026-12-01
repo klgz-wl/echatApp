@@ -18,3 +18,5 @@
 - Before completion, run `./gradlew --no-configuration-cache testDebugUnitTest assembleDebug lintDebug`. Run `connectedDebugAndroidTest` when a compatible emulator or device is available and UI behavior changed.
 
 - For Zorv short-drama discovery/playback changes, read `.agents/skills/zorv-short-drama/SKILL.md` and the v1.1 requirements referenced there. In particular, Home preview browsing must not automatically request formal play when a preview is absent or expired; this v1.1 policy supersedes earlier no-preview fallback behavior. Preserve the current episode through billing using a consumed navigation request, and support saved navigation IDs 0..5.
+
+- For Zorv live product analytics changes, read `.agents/skills/zorv-live-analytics/SKILL.md` and `docs/reference/直播埋点规范-v1.0.5.md`. Live behavior and the specified common page/Tab events use PRODUCT (ThinkingData/backend); cash purchase events stay ALL. Keep telemetry separate from charging/playback facts, use original-key SHA-256 digests and current-owner/native callback boundaries.

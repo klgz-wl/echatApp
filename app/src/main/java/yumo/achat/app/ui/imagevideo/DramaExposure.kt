@@ -25,7 +25,7 @@ internal fun Modifier.dramaExposure(
 ): Modifier = composed {
     val analytics = LocalDramaAnalytics.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var visible by remember { mutableStateOf(false) }
+    var visible by remember(key) { mutableStateOf(false) }
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, _ -> resumed = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
@@ -37,6 +37,10 @@ internal fun Modifier.dramaExposure(
     }
     this.onGloballyPositioned {
         val bounds = it.boundsInWindow()
-        visible = it.isAttached && bounds.width > 0f && bounds.height > 0f
+        visible = it.isAttached && dramaHalfVisible(bounds.width,bounds.height,it.size.width,it.size.height)
     }
 }
+
+internal fun dramaHalfVisible(visibleWidth:Float,visibleHeight:Float,width:Int,height:Int):Boolean =
+ width>0 && height>0 && visibleWidth.isFinite() && visibleHeight.isFinite() &&
+ visibleWidth>0f && visibleHeight>0f && visibleWidth.toDouble()*visibleHeight*2 >= width.toDouble()*height

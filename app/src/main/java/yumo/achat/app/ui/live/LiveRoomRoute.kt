@@ -9,13 +9,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 import yumo.achat.app.R
 import yumo.achat.app.ui.report.*
 
 @Composable
-internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRecharge:()->Unit,rechargeVisible:Boolean,rating:String?=null,ratingCount:Long?=null,availableBalance:Long?=null) {
+internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRecharge:()->Unit,rechargeVisible:Boolean,rating:String?=null,ratingCount:Long?=null,availableBalance:Long?=null,source:String="live") {
     val state=controller.state
+    val analytics=LocalLiveAnalytics.current
+    fun context()=controller.analyticsProperties()+mapOf<String,Any>("page_name" to "live_room","page_variant" to "live_room","source" to source)
+    fun reportEvent(name:String,properties:Map<String,Any> = emptyMap())=analytics.event(name,context()+mapOf("report_mode" to "local")+properties)
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var showReport by remember(controller){mutableStateOf(false)}
     var reporting by remember(controller){mutableStateOf(false)}
@@ -44,13 +48,20 @@ internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRech
         state.phase==LiveRoomPhase.ENDING->onLeave()
         else->closeRoom()
     } }
-    LaunchedEffect(state.requiresRecharge,rechargeVisible){if(state.requiresRecharge&&!rechargeVisible){onRecharge()}}
+    LaunchedEffect(controller,state.requiresRecharge,rechargeVisible,lifecycle) {
+        if(state.requiresRecharge && !rechargeVisible) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if(controller.state.requiresRecharge) {
+                analytics.event("feature_click",context()+mapOf("action" to "live_recharge_open","is_insufficient" to true));onRecharge()
+            }
+            awaitCancellation()
+        }
+    }
     val visibleError=state.error?.let{stringResource(R.string.live_request_error)}
     LiveRoomScreen(
         LiveRoomUi(state.name,state.avatarUrl,state.audience,state.privateActive,
             state.media!=null,state.elapsedSeconds,state.muted,
             state.messages.map{LiveMessageUi(it.id,it.name,it.text,gift=it.gift,giftIcon=it.giftIcon)},state.busy,visibleError,state.commentSentSerial,state.lastSentComment),
-        onClose=::closeRoom,onMute=controller::toggleMute,onReport={showReport=true},
+        onClose=::closeRoom,onMute=controller::toggleMute,onReport={if(!showReport){reportEvent("report_open");showReport=true}},
         onTip={controller.openGifts(false)},
         onPrivate={controller.openQuote(availableBalance)},onActions={controller.openGifts(true)},
         onSend=controller::sendComment,onRetry=controller::retry,
@@ -73,9 +84,9 @@ internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRech
         LiveEndConfirmation(state.name,state.avatarUrl,state.quote?.initialMinutes?:3,state.busy,visibleError,controller::confirmEnd,controller::continueWatching)
     if(state.privateUnavailableNotice)LivePrivateUnavailableDialog(controller::dismissPrivateUnavailable)
     if(showReport)LiveReportConfirmation(reporting,reportError,onConfirm={
-        if(!reporting){reporting=true;reportError=null;reportJob=scope.launch{
-            try{reportRepository.submit(MediaReport(state.visitId.orEmpty()));showReport=false;android.widget.Toast.makeText(context,reportSuccessText,android.widget.Toast.LENGTH_SHORT).show()}
-            catch(c:CancellationException){throw c}catch(_:Exception){reportError=requestErrorText}finally{reporting=false}
+        if(!reporting){reporting=true;reportError=null;reportEvent("report_submit");val reportContext=context();reportJob=scope.launch{
+            try{reportRepository.submit(MediaReport(state.visitId.orEmpty()));analytics.event("report_result",reportContext+mapOf("report_mode" to "local","status" to "local_completed"));showReport=false;android.widget.Toast.makeText(context,reportSuccessText,android.widget.Toast.LENGTH_SHORT).show()}
+            catch(c:CancellationException){throw c}catch(_:Exception){analytics.event("report_result",reportContext+mapOf("report_mode" to "local","status" to "failed"));reportError=requestErrorText}finally{reporting=false}
         }}
     },onClose={reportJob?.cancel();showReport=false;reporting=false})
 }

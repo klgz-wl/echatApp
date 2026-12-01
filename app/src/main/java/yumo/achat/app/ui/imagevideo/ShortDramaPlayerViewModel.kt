@@ -52,7 +52,7 @@ internal class ShortDramaPlayerViewModel(application: Application) : AndroidView
     var walletRevision by mutableLongStateOf(0L)
         private set
     private val visibleSurfaces = mutableSetOf<String>()
-    fun bind(ownerKey: String, userId: String, dramaId: String, gateway: ShortDramaPlaybackGateway): ShortDramaPlaybackController {
+    fun bind(ownerKey: String, userId: String, dramaId: String, gateway: ShortDramaPlaybackGateway, analytics:DramaAnalytics?=null, analyticsPage:String?=null): ShortDramaPlaybackController {
         if (owner != ownerKey || drama != dramaId || current == null) {
             release()
             owner = ownerKey; drama = dramaId
@@ -63,7 +63,10 @@ internal class ShortDramaPlayerViewModel(application: Application) : AndroidView
                 snapshotFlow { bound.unlockSuccessSerial }.drop(1).collect { walletRevision++ }
             }
         }
-        return current!!
+        val bound=current!!
+        analytics?.let{bound.analytics=it.withOwner{owner==ownerKey&&drama==dramaId&&current===bound}}
+        analyticsPage?.let{bound.analyticsPage=it}
+        return bound
     }
     fun openRequest(controller: ShortDramaPlaybackController, requestId: String, dramaId: String, episodeId: String?, confirmedAmount: Int? = null) {
         if (controller !== current || consumedRequest == requestId) return

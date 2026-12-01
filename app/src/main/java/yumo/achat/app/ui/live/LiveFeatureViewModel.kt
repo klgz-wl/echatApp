@@ -30,19 +30,25 @@ internal class LiveFeatureViewModel(application:Application):AndroidViewModel(ap
     private var generation=0L
     private var page=0
     private var failedRefresh=true
-    fun bind(ownerKey:String,userId:String,api:LiveGateway,notifications:LiveNotificationGateway?=null) {
+    private var analytics:LiveAnalytics=LiveAnalytics.None
+    private var failedOperation="initial"
+    fun bind(ownerKey:String,userId:String,api:LiveGateway,notifications:LiveNotificationGateway?=null,analytics:LiveAnalytics=LiveAnalytics.None) {
         if(owner==ownerKey)return
-        release();owner=ownerKey;gateway=api;this.notifications=notifications
+        release();owner=ownerKey;gateway=api;this.notifications=notifications;this.analytics=analytics.withOwner { owner == ownerKey }
         store=PreferencesLiveOperationStore(getApplication(),"${BuildConfig.APPLICATION_ID}|${BuildConfig.ACHAT_API_BASE_URL}|$userId")
         val ledger=store!!
-        recoveryJob=viewModelScope.launch { try { recoverLiveOperations(api,ledger) } catch(c:CancellationException){throw c} catch(_:Exception){ /* Retain original operations for retry. */ } }
+        val boundAnalytics=this.analytics
+        recoveryJob=viewModelScope.launch { try { recoverLiveOperations(api,ledger,analytics=boundAnalytics) } catch(c:CancellationException){throw c} catch(_:Exception){ /* Retain original operations for retry. */ } }
     }
     fun refresh(){load(true)}
     fun more(){if(hasMore)load(false)}
-    fun retry(){load(failedRefresh)}
-    private fun load(refresh:Boolean){
+    fun retry(){load(failedRefresh,true)}
+    private fun load(refresh:Boolean,isRetry:Boolean=false){
         if(loading)return
         val api=gateway?:return;val boundOwner=owner;val serial=++generation;val target=if(refresh)1 else page+1
+        val operation=if(isRetry)failedOperation else if(page==0)"initial" else if(refresh)"refresh" else "load_more"
+        failedOperation=operation
+        val events=analytics
         failedRefresh=refresh;loading=true;error=null
         loadJob=viewModelScope.launch {
             try {
@@ -50,19 +56,21 @@ internal class LiveFeatureViewModel(application:Application):AndroidViewModel(ap
                 if(owner!=boundOwner||generation!=serial)return@launch
                 personas=(if(refresh)result.items else personas+result.items).distinctBy{it.id}
                 page=target;hasMore=result.hasMore
+                events.event("list_load_result",mapOf("source" to "live","operation" to operation,"page" to target,
+                    "is_retry" to isRetry,"is_success" to true,"item_count" to result.items.size,"total_loaded" to personas.size,"has_more" to hasMore))
             }catch(c:CancellationException){throw c}
-            catch(_:Exception){if(owner==boundOwner&&generation==serial)error="LIVE_CATALOG_UNAVAILABLE"}
+            catch(_:Exception){if(owner==boundOwner&&generation==serial){error="LIVE_CATALOG_UNAVAILABLE";events.event("list_load_result",mapOf("source" to "live","operation" to operation,"page" to target,"is_retry" to isRetry,"is_success" to false,"stage" to "fetch","fail_reason" to "unavailable"))}}
             finally{if(owner==boundOwner&&generation==serial)loading=false}
         }
     }
-    fun open(persona:LivePersona){
+    fun open(persona:LivePersona,source:String="live"){
         if(persona.id.isBlank()||room!=null)return
         retryClosures()
         val api=gateway?:return;val ledger=store?:return
         selectedPersona=persona
         val directory=File(getApplication<Application>().cacheDir,"live/${java.util.UUID.randomUUID()}")
         val preparer=LiveMediaPreparer(directory)
-        val next=LiveRoomController(api,viewModelScope,ledger,persona.id,persona.name,persona.avatarUrl,mediaPreparer=preparer,notificationGateway=notifications,streamUrl=BuildConfig.CORE_STREAM_URL)
+        val next=LiveRoomController(api,viewModelScope,ledger,persona.id,persona.name,persona.avatarUrl,mediaPreparer=preparer,notificationGateway=notifications,streamUrl=BuildConfig.CORE_STREAM_URL,analytics=analytics,source=source)
         room=next
         viewModelScope.launch { recoveryJob?.join();if(room===next) next.enter() }
     }

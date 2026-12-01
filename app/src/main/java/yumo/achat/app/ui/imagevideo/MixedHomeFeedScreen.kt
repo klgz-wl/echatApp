@@ -46,6 +46,8 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import yumo.achat.app.ui.live.LocalLiveAnalytics
 import yumo.achat.app.R
 import yumo.achat.app.ui.theme.*
 import yumo.achat.core.backend.*
@@ -81,8 +83,9 @@ internal fun ZorvHomeFeed(
     onOpenLive: (HomeFeedItem) -> Unit = {},
 ) {
     val dramaAnalytics = LocalDramaAnalytics.current
+    val liveAnalytics = LocalLiveAnalytics.current
     val scope = rememberCoroutineScope()
-    val controller = feedViewModel?.bind(ownerKey, gateway) ?: remember(gateway, scope) { MixedHomeFeedController(gateway, scope) }
+    val controller = feedViewModel?.bind(ownerKey, gateway, liveAnalytics) ?: remember(gateway, scope) { MixedHomeFeedController(gateway, scope, analytics = liveAnalytics) }
     DisposableEffect(controller) { controller.start(); onDispose { if (feedViewModel == null) controller.close() } }
     var savedHomePage by rememberSaveable(ownerKey) { mutableIntStateOf(0) }
     var completedPreviews by rememberSaveable(ownerKey) {mutableStateOf(arrayListOf<String>())}
@@ -139,11 +142,24 @@ internal fun ZorvHomeFeed(
                 .map { entries[it].item }.filter { it.kind == "video_template" || it.kind == "image_template" }
             TemplateMediaPreloader(emptyList(), (nearby.map {it.coverUrl}+warmup.states.values.map {it.entry.item.coverUrl}).filter {it.isNotBlank()}.distinct())
             val settled = entries.getOrNull(pager.settledPage)
+            LaunchedEffect(lifecycle, controller, pager, visible, playbackEnabled) {
+                if (!visible || !playbackEnabled) return@LaunchedEffect
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    snapshotFlow { pager.layoutInfo }.collect { layout ->
+                        layout.visiblePagesInfo.forEach { page ->
+                            val entry = controller.entries.getOrNull(page.index) ?: return@forEach
+                            val pixels = (minOf(page.offset + layout.pageSize, layout.viewportEndOffset) -
+                                maxOf(page.offset, layout.viewportStartOffset)).coerceAtLeast(0)
+                            if (feedItemVisible(entry.item.kind, pixels, layout.pageSize) ||
+                                (entry.item.kind !in supportedFeedKinds && layout.pageSize > 0 && pixels.toLong()*2 >= layout.pageSize)) controller.displayed(entry.key)
+                        }
+                    }
+                }
+            }
             LaunchedEffect(settled?.key, lifecycle, controller) {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     withFrameNanos { }
                     settled?.let {
-                        controller.displayed(it.key)
                         if (yumo.achat.app.BuildConfig.DEBUG) {
                             val kind = it.item.kind.takeIf { value -> value in setOf("short_drama", "video_template", "image_template", "live_persona") } ?: "unknown"
                             android.util.Log.d("ZorvHomeFeed", "Displayed resource kind=$kind")
@@ -169,6 +185,7 @@ internal fun ZorvHomeFeed(
                         ShortDramaHomeCard(item,gateway,active,playbackEnabled,
                             onOpen={
                                 dramaAnalytics.entrySource="home_short_drama";dramaAnalytics.dramaId=item.resourceId
+                                dramaAnalytics.event("feature_click", mapOf("action" to "short_drama_open","drama_id" to item.resourceId,"page" to "home","module" to "short_drama","position" to (index+1)))
                                 dramaAnalytics.event("short_drama_home_entry_click", mapOf("drama_id" to item.resourceId, "page" to "home", "module" to "short_drama", "position" to (index+1)))
                                 savedHomePage=index;onOpenDrama(item.resourceId)},onRefresh=controller::refresh,
                             isVip=isVip,onSubscribe=onPreviewSubscription,
@@ -176,6 +193,7 @@ internal fun ZorvHomeFeed(
                             sharedWarmup=warmup,preparedEntry=entry,videoBuffer=videoBuffer,onStartupSettled={if(active)startupSettled=true},
                             onTopUp=onPreviewTopUp,
                             onWatchPaid={episode ->
+                                dramaAnalytics.event("feature_click", mapOf("action" to "short_drama_open","drama_id" to item.resourceId,"episode_id" to episode.episodeId,"page" to "home","module" to "short_drama","position" to (index+1)))
                                 dramaAnalytics.event("short_drama_home_entry_click", mapOf("drama_id" to item.resourceId, "episode_id" to episode.episodeId, "entry_source" to "home_short_drama", "page" to "home", "module" to "short_drama", "position" to (index+1), "action" to "watch_paid"))
                                 savedHomePage=index;onPreviewWatch(item.resourceId,episode.episodeId,requireNotNull(episode.amount),balance>=requireNotNull(episode.amount))},
                             completed=entry.key in completedPreviews,
@@ -293,7 +311,7 @@ internal fun ShortDramaHomeCard(item: HomeFeedItem, gateway: HomeFeedGateway, ac
     }
     val formalGateway = gateway as? ShortDramaPlaybackGateway
     val fullController = if (active && playbackEnabled && firstEpisode?.canPlay == true) {
-        if (playbackViewModel != null && formalGateway != null) playbackViewModel.bind(ownerKey,userId,item.resourceId,formalGateway) else fallbackController
+        if (playbackViewModel != null && formalGateway != null) playbackViewModel.bind(ownerKey,userId,item.resourceId,formalGateway,analytics=LocalDramaAnalytics.current,analyticsPage="home") else fallbackController
     } else null
     if (fullController != null) {
         if (playbackViewModel != null) DramaPlaybackVisibility(fullController,playbackViewModel)
@@ -307,6 +325,7 @@ internal fun ShortDramaHomeCard(item: HomeFeedItem, gateway: HomeFeedGateway, ac
     val analytics = LocalDramaAnalytics.current
     fun recordEntry() {
         analytics.entrySource = "home_short_drama"
+        analytics.source = "home"
         analytics.dramaId = item.resourceId
         analytics.episodeId = currentEpisode?.episodeId
     }

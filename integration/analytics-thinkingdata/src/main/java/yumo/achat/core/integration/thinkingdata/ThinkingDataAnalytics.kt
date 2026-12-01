@@ -14,6 +14,7 @@ import javax.inject.Singleton
 @Singleton
 class ThinkingDataAnalytics @Inject constructor(@ApplicationContext private val context: Context,
     private val config: ThinkingDataConfig, private val policy: yumo.achat.core.analytics.AnalyticsPolicy) : AnalyticsSink {
+    override val platform = yumo.achat.core.analytics.AnalyticsPlatform.THINKING_DATA
     private val attributionDelivery = ThinkingDataAttributionDelivery(
         identify = ::identify,
         track = { event, time ->

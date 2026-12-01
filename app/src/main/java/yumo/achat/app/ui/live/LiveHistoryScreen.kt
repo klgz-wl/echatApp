@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -62,7 +63,8 @@ private fun historyPath(value:String)=URLEncoder.encode(value,"UTF-8").replace("
 
 /** Read-only history: requests never create visits, playback instances, receipts, or purchases. */
 @Composable
-internal fun LiveHistoryScreen(gateway:LiveGateway,onBack:()->Unit) {
+internal fun LiveHistoryScreen(gateway:LiveGateway,onBack:()->Unit,source:String="profile") {
+ val analytics=LocalLiveAnalytics.current
  val scope=rememberCoroutineScope()
  var rows by remember(gateway){mutableStateOf<List<LiveReplayItem>>(emptyList())}
  var cursor by remember(gateway){mutableStateOf<String?>(null)}
@@ -87,7 +89,8 @@ internal fun LiveHistoryScreen(gateway:LiveGateway,onBack:()->Unit) {
     rows=(if(refresh)response.items else rows+response.items).distinctBy{it.id}
     cursor=response.cursor;hasMore=response.hasMore
     cursorHistory=(if(refresh)emptySet()else cursorHistory)+listOfNotNull(response.cursor)
-   }catch(c:CancellationException){throw c}catch(_:Exception){if(serial==listSerial)failed=true}
+    analytics.event("live_replay_list_result",mapOf("status" to "success","is_refresh" to refresh,"item_count" to response.items.size,"has_more" to response.hasMore))
+   }catch(c:CancellationException){throw c}catch(_:Exception){if(serial==listSerial){failed=true;analytics.event("live_replay_list_result",mapOf("status" to "failed","is_refresh" to refresh))}}
    finally{if(serial==listSerial)loading=false}
   }
  }
@@ -96,7 +99,8 @@ internal fun LiveHistoryScreen(gateway:LiveGateway,onBack:()->Unit) {
  fun back(){if(selected!=null)selected=null else onBack()}
  BackHandler(onBack=::back)
  val chosen=selected
- if(chosen!=null){LiveReplayDetailScreen(gateway,chosen,onBack={selected=null});return}
+ if(chosen!=null){LiveReplayDetailScreen(gateway,chosen,onBack={selected=null},source=source);return}
+ LiveHistoryPage(analytics,"live_history",source)
  Column(Modifier.fillMaxSize().background(AchatDeepNavy).statusBarsPadding().navigationBarsPadding()) {
   Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){TextButton(onClick=::back){Text(stringResource(R.string.live_history_back))};TextButton(onClick={load(true)},enabled=!loading){Text(stringResource(R.string.live_history_refresh))}}
   Text(stringResource(R.string.live_history_title),Modifier.padding(horizontal=20.dp,vertical=12.dp),color=Color.White,fontSize=24.sp)
@@ -113,7 +117,9 @@ internal fun LiveHistoryScreen(gateway:LiveGateway,onBack:()->Unit) {
 }
 
 @Composable
-private fun LiveReplayDetailScreen(gateway:LiveGateway,item:LiveReplayItem,onBack:()->Unit) {
+private fun LiveReplayDetailScreen(gateway:LiveGateway,item:LiveReplayItem,onBack:()->Unit,source:String) {
+ val analytics=LocalLiveAnalytics.current
+ LiveHistoryPage(analytics,"record",source)
  val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
  val scope=rememberCoroutineScope()
  val lifecycle=LocalLifecycleOwner.current.lifecycle
@@ -139,13 +145,24 @@ private fun LiveReplayDetailScreen(gateway:LiveGateway,item:LiveReplayItem,onBac
   loading=true
   operation=scope.launch{
    try {
-    val media=gateway.request("GET","/visual-live/media/${historyPath(segment.grant)}")
-    val url=media.historyString("url")
+    val url = try {
+     val media=gateway.request("GET","/visual-live/media/${historyPath(segment.grant)}")
+     val resolved=media.historyString("url")
+     val uri=java.net.URI(resolved)
+     require(uri.scheme in setOf("http","https") && !uri.host.isNullOrBlank())
+     if(version!=generation||!foreground)return@launch
+     analytics.event("live_replay_media_result",mapOf("replay_id" to item.id,"seq" to segment.seq,"status" to "resolved","asset_version_id" to segment.assetId))
+     resolved
+    } catch(c:CancellationException){throw c}
+    catch(e:Exception) {
+     if(version==generation&&foreground)analytics.event("live_replay_media_result",mapOf("replay_id" to item.id,"seq" to segment.seq,"status" to "failed"))
+     throw e
+    }
     // History expiry metadata never supplies a client wall-clock cutoff.
     val local=preparer.prepare(url)
     if(version!=generation||!foreground)return@launch
     target=LiveMediaTarget(local,version)
-   }catch(c:CancellationException){throw c}catch(_:Exception){if(version==generation)mediaError=true}
+   }catch(c:CancellationException){throw c}catch(_:Exception){if(version==generation&&foreground)mediaError=true}
    finally{if(version==generation)loading=false}
   }
  }
@@ -160,8 +177,9 @@ private fun LiveReplayDetailScreen(gateway:LiveGateway,item:LiveReplayItem,onBac
     val prior=detail?.segments.orEmpty().associateBy{it.seq}
     parsed.segments.forEach{segment->prior[segment.seq]?.let{old->require(old.instanceId==segment.instanceId&&old.entryId==segment.entryId&&old.assetId==segment.assetId&&old.startedAt==segment.startedAt)}}
     detail=parsed;segmentIndex=0;loading=false
+    analytics.event("live_replay_detail_result",mapOf("replay_id" to item.id,"status" to "success","live_session_id" to parsed.sessionId,"replay_status" to parsed.status,"entry_count" to parsed.segments.size))
     if(parsed.segments.isNotEmpty()&&foreground)play(0)
-   }catch(c:CancellationException){throw c}catch(_:Exception){if(version==generation)detailError=true}
+   }catch(c:CancellationException){throw c}catch(_:Exception){if(version==generation&&foreground){detailError=true;analytics.event("live_replay_detail_result",mapOf("replay_id" to item.id,"status" to "failed"))}}
    finally{if(version==generation)loading=false}
   }
  }
@@ -179,7 +197,7 @@ private fun LiveReplayDetailScreen(gateway:LiveGateway,item:LiveReplayItem,onBac
   Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){TextButton(onClick={generation++;target=null;operation?.cancel();onBack()}){Text(stringResource(R.string.live_history_back))};TextButton(onClick=::refresh,enabled=!loading){Text(stringResource(R.string.live_history_refresh))}}
   detail?.let{Text(it.status,Modifier.padding(horizontal=20.dp),color=AchatCyan);if(it.partial)Text(stringResource(R.string.live_history_partial),Modifier.padding(20.dp),color=Color.LightGray)}
   Box(Modifier.fillMaxWidth().weight(1f)) {
-   NativeLiveMedia(target,false,onStarted={},onEnded={version->if(target?.version==version)play(segmentIndex+1)},onFailed={version->if(target?.version==version){target=null;mediaError=true}},modifier=Modifier.fillMaxSize())
+   NativeLiveMedia(target,false,onStarted={},onEnded={version->if(target?.version==version){detail?.segments?.getOrNull(segmentIndex)?.let { analytics.event("live_replay_playback",mapOf("replay_id" to item.id,"seq" to it.seq,"status" to "completed")) };target=null;play(segmentIndex+1)}},onFailed={version->if(target?.version==version){target=null;mediaError=true}},modifier=Modifier.fillMaxSize())
   }
   Column(Modifier.padding(20.dp)) {
    if(loading)CircularProgressIndicator(color=AchatCyan)
@@ -190,6 +208,17 @@ private fun LiveReplayDetailScreen(gateway:LiveGateway,item:LiveReplayItem,onBac
     finished->Text(stringResource(R.string.live_history_finished),color=Color.White)
     !loading&&detail?.segments?.isEmpty()==true->Text(stringResource(R.string.live_history_unready),color=Color.White)
    }
+  }
+ }
+}
+
+@Composable
+private fun LiveHistoryPage(analytics:LiveAnalytics,page:String,source:String) {
+ val lifecycle=LocalLifecycleOwner.current.lifecycle
+ LaunchedEffect(analytics,page,source,lifecycle) {
+  lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+   analytics.event("page_view",mapOf("page_name" to if(page=="record")"live_history" else page,"page_variant" to page,"source" to source))
+   kotlinx.coroutines.awaitCancellation()
   }
  }
 }

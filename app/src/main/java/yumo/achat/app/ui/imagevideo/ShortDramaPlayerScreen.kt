@@ -74,7 +74,7 @@ internal fun DramaPlaybackVisibility(controller: ShortDramaPlaybackController, v
 internal fun ShortDramaPlayerRoute(dramaId: String, userId: String, ownerKey: String,
     gateway: ShortDramaPlaybackGateway, viewModel: ShortDramaPlayerViewModel,
     onBack: () -> Unit, onSubscription: () -> Unit, onTopUp: () -> Unit, preferredEpisodeId: String? = null, requestId: String = "$dramaId|$preferredEpisodeId", balance: Int = 0) {
-    val controller = viewModel.bind(ownerKey, userId, dramaId, gateway)
+    val controller = viewModel.bind(ownerKey, userId, dramaId, gateway,LocalDramaAnalytics.current,analyticsPage="short_drama_player")
     DramaPlaybackVisibility(controller, viewModel)
     LaunchedEffect(controller, requestId) { viewModel.openRequest(controller,requestId,dramaId,preferredEpisodeId) }
     ShortDramaPlayerScreen(controller, onBack, onSubscription, onTopUp, balance=balance)
@@ -444,6 +444,8 @@ internal fun DramaVideoSurface(controller: ShortDramaPlaybackController, modifie
             controller.episode?.episodeNumber?.let { put("episode_index", it) }
             put("page", if (advanceOnEnd) "short_drama_player" else "home")
             put("play_type", if (advanceOnEnd) "full" else "home_entitled")
+            episodeId?.let{put("play_session_id",controller.analyticsSession.identity(it,replaySerial))}
+            put("source",if(!advanceOnEnd)"home"else analytics.source?:if(analytics.entrySource.startsWith("home_"))"home"else"short")
             if (!advanceOnEnd) put("entry_source", "home_short_drama")
         }
         val listener = object : Player.Listener {
@@ -451,6 +453,7 @@ internal fun DramaVideoSurface(controller: ShortDramaPlaybackController, modifie
                 if (episodeId == null || controller.episode?.episodeId != episodeId || controller.media?.url != media.url ||
                     controller.grant?.authorizationId != authorizationId || controller.replaySerial != replaySerial) return
                 controller.analyticsSession.playing(episodeId, replaySerial, isPlaying, android.os.SystemClock.elapsedRealtime())
+                if(isPlaying)controller.analyticsSession.capture(mapOf("entry_source" to analytics.entrySource)+properties())
                 if (isPlaying && controller.analyticsSession.started(episodeId, replaySerial)) {
                     analytics.event("short_drama_episode_play", properties())
                 }
@@ -480,7 +483,10 @@ internal fun DramaVideoSurface(controller: ShortDramaPlaybackController, modifie
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
-                if (controller.episode?.episodeId == episodeId && controller.media?.url == media.url && controller.grant?.authorizationId == authorizationId && controller.replaySerial == replaySerial) controller.reportMediaError()
+                if (controller.episode?.episodeId == episodeId && controller.media?.url == media.url && controller.grant?.authorizationId == authorizationId && controller.replaySerial == replaySerial) {
+                    analytics.event("short_drama_playback_result",properties()+mapOf("status" to "failed","fail_reason" to "unavailable","stage" to "native"))
+                    controller.reportMediaError()
+                }
             }
         }
         player.addListener(listener)

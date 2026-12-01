@@ -16,6 +16,8 @@ import yumo.achat.core.analytics.AnalyticsPolicy
 import yumo.achat.core.analytics.AnalyticsSink
 import yumo.achat.core.analytics.EventApi
 import yumo.achat.core.analytics.EventTracker
+import yumo.achat.core.analytics.AnalyticsScope
+import yumo.achat.core.analytics.AnalyticsPlatform
 import yumo.achat.core.analytics.ReportEventRequest
 import yumo.achat.core.analytics.analyticsParameters
 import yumo.achat.core.analytics.businessRevenueParameters
@@ -255,7 +257,7 @@ internal class AppAnalyticsHub(
                     ),
                 ).let { businessRevenueParameters(event.name, it) }
                 var allAccepted = true
-                sinks.forEach { sink ->
+                sinks.filter { event.scope == AnalyticsScope.ALL || it.platform in setOf(AnalyticsPlatform.THINKING_DATA, AnalyticsPlatform.BACKEND) }.forEach { sink ->
                     synchronized(sinkLocks.getValue(sink)) {
                         val result = runCatching {
                             sink.identify(event.userId)
@@ -299,7 +301,10 @@ internal class AppAnalyticsHub(
         action()
     }
 
-    override fun track(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) {
+    override fun track(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) = enqueue(name, parameters, userId, onceKey, AnalyticsScope.ALL)
+    override fun trackProduct(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) = enqueue(name, parameters, userId, onceKey, AnalyticsScope.PRODUCT)
+
+    private fun enqueue(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?, scope: AnalyticsScope) {
         val frozenUser = userId ?: activeUserId
         if (name == "purchase_success" && !runCatching(purchaseSuccessEnabled).getOrDefault(false)) {
             queue.suppress(frozenUser, onceKey)
@@ -312,7 +317,8 @@ internal class AppAnalyticsHub(
             return
         }
         initialize()
-        queue.track(name, parameters + frozenParameters, frozenUser, onceKey)
+        if (scope == AnalyticsScope.PRODUCT) queue.trackProduct(name, parameters + frozenParameters, frozenUser, onceKey)
+        else queue.track(name, parameters + frozenParameters, frozenUser, onceKey)
     }
 }
 
@@ -326,6 +332,7 @@ internal class BackendHttpAnalyticsSink(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val advertisingIds: AdvertisingIdProvider = AdvertisingIdProvider { null },
 ) : AnalyticsSink {
+    override val platform = AnalyticsPlatform.BACKEND
     @Volatile private var activeUserId: String? = null
     private val maxPending = capacity
     private val pendingLock = Any()

@@ -3,6 +3,7 @@ package yumo.achat.app.ui.imagevideo
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import yumo.achat.core.backend.*
+import yumo.achat.app.ui.live.LiveAnalytics
 
 /** Keep server-ordered batches and ACK progress while billing recreates the Activity. */
 internal class HomeFeedViewModel : ViewModel() {
@@ -16,11 +17,11 @@ internal class HomeFeedViewModel : ViewModel() {
             requireNotNull(gateway).acknowledgeHomeFeed(batchId, displayedThroughIndex, idempotencyKey)
         override suspend fun resolveDramaPreview(resolverUrl: String) = requireNotNull(gateway).resolveDramaPreview(resolverUrl)
     }
-    fun bind(ownerKey: String, gateway: HomeFeedGateway): MixedHomeFeedController {
+    fun bind(ownerKey: String, gateway: HomeFeedGateway, analytics: LiveAnalytics = LiveAnalytics.None): MixedHomeFeedController {
         if (owner != ownerKey || controller == null) {
             release()
             owner = ownerKey
-            controller = MixedHomeFeedController(currentGateway, viewModelScope)
+            controller = MixedHomeFeedController(currentGateway, viewModelScope, isOwner = { owner == ownerKey }, analytics = analytics.withOwner { owner == ownerKey })
         }
         // New compositions supply their current authenticated gateway without reloading the batch.
         this.gateway = gateway

@@ -23,6 +23,7 @@ internal class FirebaseAnalyticsSink(
     private val client: FirebaseClient,
     private val analyticsEnabled: Boolean = true,
 ) : AnalyticsSink {
+    override val platform = yumo.achat.core.analytics.AnalyticsPlatform.FIREBASE
     override fun initialize() = client.initialize()
     override fun identify(userId: String?) = client.identify(userId)
     override fun event(name: String, parameters: Map<String, Any>) {

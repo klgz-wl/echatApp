@@ -13,6 +13,19 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class BusinessEventQueueTest {
+    @Test fun `product queue freezes routing and identity without changing legacy all events`() = runBlocking {
+        val queue = BusinessEventQueue(8)
+        queue.sessionId = "original-session"
+        queue.trackProduct("live_gift_result", mapOf("status" to "accepted"), "original-owner")
+        queue.sessionId = "replacement-session"
+        val event = queue.events.first()
+        assertEquals(yumo.achat.core.analytics.AnalyticsScope.PRODUCT, event.scope)
+        assertEquals("original-owner", event.userId)
+        assertEquals("original-session", event.parameters["session_id"])
+        queue.track("view_store", userId = "new-owner")
+        assertEquals(yumo.achat.core.analytics.AnalyticsScope.ALL, queue.events.first().scope)
+    }
+
     @Test fun `suppressed success uses durable write rather than asynchronous ordinary write`() = runBlocking {
         val durable = java.util.concurrent.CountDownLatch(1)
         val store = object : EventDedupeStore {

@@ -25,6 +25,7 @@ class BackendAnalyticsSink internal constructor(
     private val scope: CoroutineScope,
     private val advertisingIds: AdvertisingIdProvider = AdvertisingIdProvider { null },
 ) : AnalyticsSink {
+    override val platform = yumo.achat.core.analytics.AnalyticsPlatform.BACKEND
     @Inject constructor(api: EventApi, identity: ClientIdentity, storage: SessionStorage, config: AnalyticsConfiguration,
         advertisingIds: AdvertisingIdProvider) :
         this(api, identity, { storage.deviceId() }, config.queueCapacity, CoroutineScope(SupervisorJob() + Dispatchers.IO), advertisingIds)

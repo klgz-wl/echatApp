@@ -26,6 +26,53 @@ class DramaDiscoveryScreenTest {
         val file=File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null),"$name.png")
         file.outputStream().use {compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG,100,it)}
     }
+    @Test fun canonicalHistoryAnalyticsUsesProductScopeAndRealVisibleCards() {
+        val productEvents=java.util.concurrent.CopyOnWriteArrayList<Pair<String,Map<String,Any>>>()
+        val allEvents=java.util.concurrent.CopyOnWriteArrayList<String>()
+        val tracker=object:yumo.achat.core.analytics.EventTracker {
+            override fun track(name:String,parameters:Map<String,Any>,userId:String?,onceKey:String?) { allEvents.add(name) }
+            override fun trackProduct(name:String,parameters:Map<String,Any>,userId:String?,onceKey:String?) {
+                productEvents.add(name to parameters)
+            }
+        }
+        val analytics=DramaAnalytics(tracker){"history-owner"}
+        val gateway=DiscoveryTestGateway()
+        val revision=androidx.compose.runtime.mutableIntStateOf(0)
+        var opened:Pair<String,String?>?=null
+        compose.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(LocalDramaAnalytics provides analytics) {
+                androidx.compose.foundation.layout.Box {
+                    androidx.compose.material3.Text("revision-${revision.intValue}")
+                    DramaHistoryScreen(gateway,{}, {drama,episode->opened=drama to episode},source="video")
+                }
+            }
+        }
+        compose.waitUntil(5000) {
+            productEvents.any {it.first=="short_drama_card_expose" && it.second["drama_id"]=="history"}
+        }
+        compose.onNodeWithText("History drama").assertIsDisplayed().performClick()
+        compose.runOnIdle {revision.intValue++}
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertEquals("history" to "last-episode",opened)
+            assertTrue(allEvents.isEmpty())
+            val page=productEvents.single {it.first=="page_view"}.second
+            assertEquals("short_history",page["page_name"])
+            assertEquals("short_history",page["page_variant"])
+            assertEquals("video",page["source"])
+            val card=productEvents.single {it.first=="short_drama_card_expose" && it.second["drama_id"]=="history"}.second
+            assertEquals("history",card["module"])
+            assertEquals(1,card["position"])
+            val click=productEvents.single {it.first=="feature_click"}.second
+            assertEquals("short_drama_open",click["action"])
+            assertEquals("history",click["drama_id"])
+            assertEquals("last-episode",click["episode_id"])
+            assertEquals("short_history",click["entry_source"])
+            assertEquals("video",click["source"])
+            val compatibility=productEvents.single {it.first=="short_drama_history_click"}.second
+            assertEquals("compatibility",compatibility["analytics_role"])
+        }
+    }
     @Test fun historyAnalyticsPreservesRealEntryAndDoesNotRepeatOnRecomposition() {
         val events=java.util.concurrent.CopyOnWriteArrayList<Pair<String,Map<String,Any>>>()
         val tracker=object:yumo.achat.core.analytics.EventTracker {
