@@ -692,7 +692,15 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             error = "payment_unconfirmed"), session, false)
     }
 
-    suspend fun officialResult(key: String, cancelledOrUnavailable: Boolean, consumed: Boolean = false, failed: Boolean = false, userCancelled: Boolean = false, pendingStorePurchase: Boolean = false, sdkLaunchAccepted:Boolean=true): Boolean {
+    private suspend fun persistOfficialReceipt(record:PaymentRecord,session:Session,present:Boolean):PaymentRecord {
+        val awaiting=record.copy(stage=PaymentStage.AWAITING_FULFILLMENT,error=null,retryAction=null,
+            officialResultUnconfirmed=false,officialPurchasePending=false,officialCheckoutReleased=false,
+            officialSdkLaunchAccepted=true,officialLaunchRequiresUserAction=false)
+        save(awaiting,session,false,publish=present)
+        return awaiting
+    }
+
+    suspend fun officialResult(key: String, cancelledOrUnavailable: Boolean, consumed: Boolean = false, failed: Boolean = false, userCancelled: Boolean = false, pendingStorePurchase: Boolean = false, sdkLaunchAccepted:Boolean=true, purchased:Boolean=false): Boolean {
         var fulfilled = false
         guarded { session ->
             val record = current(key, session) ?: return@guarded
@@ -701,11 +709,18 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
                 fulfilled = true
                 return@guarded
             }
-            if (record.stage == PaymentStage.AWAITING_FULFILLMENT) {
-                fulfilled = query(record, session, closing = false).stage == PaymentStage.SUCCESS
+            val present = mutable.value.record == null || mutable.value.record?.key == key
+            if(purchased&&record.productType=="diamond"&&record.initialized?.channelType=="official"){
+                // Persist the real Play receipt before any backend request. Pending or network errors
+                // cannot erase this evidence; diamonds are successful only after paid+fulfilled.
+                val awaiting=persistOfficialReceipt(record,session,present)
+                fulfilled=query(awaiting,session,closing=false,publish=present).stage==PaymentStage.SUCCESS
                 return@guarded
             }
-            val present = mutable.value.record == null || mutable.value.record?.key == key
+            if (record.stage == PaymentStage.AWAITING_FULFILLMENT) {
+                fulfilled = query(record, session, closing = false, publish = present).stage == PaymentStage.SUCCESS
+                return@guarded
+            }
             if(record.officialPurchasePending && (userCancelled||cancelledOrUnavailable||failed)){
                 fulfilled=query(record,session,closing=false,publish=present).stage==PaymentStage.SUCCESS
                 return@guarded
@@ -760,10 +775,22 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             ?.takeIf { it.matches(Regex("[A-Z]{3}")) } ?: return@guarded
         save(record.copy(quotePrice = validPrice, quoteCurrency = validCurrency, quoteSource = "google_play"), session, false)
     }
-    suspend fun recharge(orderId: String?): Boolean {
+    suspend fun recharge(orderId: String?,confirmedStorePurchase:Boolean=false): Boolean {
         var handled = true
         guarded { session ->
             val matching = records.lastOrNull { it.userId == session.userId && it.orderId == orderId && orderId != null }
+            if(confirmedStorePurchase){
+                // This branch is called only by actual tracked PURCHASED recovery, never generic notices.
+                // Missing/foreign/legacy identities cannot lend receipt evidence to another pending order.
+                if(matching==null||matching.productType!="diamond"||matching.initialized?.channelType!="official"||matching.initialized.orderId!=orderId){
+                    handled=false;return@guarded
+                }
+                if(matching.stage==PaymentStage.SUCCESS)return@guarded
+                val present=mutable.value.record==null||mutable.value.record?.key==matching.key
+                val awaiting=persistOfficialReceipt(matching,session,present)
+                query(awaiting,session,false,present)
+                return@guarded
+            }
             if (matching != null) {
                 handled = true
                 if (matching.productType != "diamond") return@guarded

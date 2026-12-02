@@ -19,7 +19,7 @@ fun blocksNewCoinPurchase(status: CoinPurchaseStatus): Boolean =
 data class CoinPurchaseState(val epoch: String? = null, val status: CoinPurchaseStatus = CoinPurchaseStatus.IDLE,
     val failureStage: ConsumablePurchaseStage? = null, val revision: Long = 0,
     val price: Double? = null, val currency: String? = null,
-    val sdkLaunchAccepted:Boolean=false,val failureCode:Int?=null)
+    val sdkLaunchAccepted:Boolean=false,val failureCode:Int?=null,val storePurchaseConfirmed:Boolean=false)
 
 /** 参考 DiamondViewModel 的顺序移到进程级控制器，离开页面不丢失已开始的交易。 */
 @Singleton
@@ -138,7 +138,7 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
                     (result as? ConsumablePurchaseResult.Failure)?.stage, revision, price, currency,sdkLaunchAccepted,
                     (result as? ConsumablePurchaseResult.Failure)?.let { failure ->
                         if(failure.stage==ConsumablePurchaseStage.PRODUCT_QUERY)productQueryResponseCode?:failure.code else failure.code
-                    })
+                    },storePurchaseConfirmed=resolvedStorePurchaseConfirmed(result))
                 when (result) {
                     is ConsumablePurchaseResult.Success -> {
                         if (!config.backendOwnedFulfillment) {
@@ -181,3 +181,6 @@ internal fun matchingConsumableProduct(result:BillingResult<List<BillingProduct>
         it.priceAmountMicros>=0&&it.currencyCode.matches(Regex("[A-Z]{3}"))&&it.price.isNotBlank()}
 internal fun missingConsumableProductCode(result:BillingResult<List<BillingProduct>>):Int =
     if(result.isSuccess)BillingResponseCode.ITEM_UNAVAILABLE else result.responseCode
+
+/** Only PURCHASED resolved by the orchestrator proves a store purchase; launch/cancellation do not. */
+internal fun resolvedStorePurchaseConfirmed(result:ConsumablePurchaseResult<*>):Boolean = result is ConsumablePurchaseResult.Success

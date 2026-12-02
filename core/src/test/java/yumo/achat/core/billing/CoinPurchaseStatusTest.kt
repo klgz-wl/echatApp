@@ -33,4 +33,11 @@ class CoinPurchaseStatusTest {
         assertEquals(false, blocksNewCoinPurchase(CoinPurchaseStatus.COMPLETED))
         assertEquals(false, blocksNewCoinPurchase(CoinPurchaseStatus.FAILED))
     }
+    @Test fun `only actual PURCHASED success carries store evidence not cancellation awaiting state`() {
+        assertEquals(true,resolvedStorePurchaseConfirmed(ConsumablePurchaseResult.Success("sku")))
+        assertEquals(false,resolvedStorePurchaseConfirmed(ConsumablePurchaseResult.Pending("sku")))
+        assertEquals(false,resolvedStorePurchaseConfirmed(ConsumablePurchaseResult.InProgress))
+        assertEquals(false,resolvedStorePurchaseConfirmed(ConsumablePurchaseResult.Failure(ConsumablePurchaseStage.PURCHASE,"cancelled",BillingResponseCode.CANCELLED)))
+        assertEquals(false,CoinPurchaseState(status=CoinPurchaseStatus.AWAITING_FULFILLMENT,sdkLaunchAccepted=true).storePurchaseConfirmed)
+    }
 }

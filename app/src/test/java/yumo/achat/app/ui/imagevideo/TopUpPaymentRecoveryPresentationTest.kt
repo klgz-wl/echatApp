@@ -13,6 +13,25 @@ import yumo.achat.core.payment.PaymentStage
 import yumo.achat.core.payment.PaymentViewState
 
 class TopUpPaymentRecoveryPresentationTest {
+    @Test fun `proven current order shows confirmation until backend credit and never an old order warning`() {
+        val waiting=payment(PaymentStage.AWAITING_FULFILLMENT,"payment_unconfirmed").let {
+            it.copy(record=it.record!!.copy(initialized=InitializedPayment("order","official","google_play","sdk"),officialResultUnconfirmed=true,recoveryRequired=true))
+        }
+        for(status in listOf(CoinPurchaseStatus.IDLE,CoinPurchaseStatus.BUSY,CoinPurchaseStatus.AWAITING_FULFILLMENT)) {
+            assertEquals(TopUpCheckoutState.AwaitingPayment(false),waiting.toTopUpCheckoutState(CoinPurchaseState("epoch",status)))
+        }
+        assertFalse(corePaymentPresentation(waiting).canStartPurchase)
+        assertEquals(TopUpCheckoutState.Succeeded("order"),waiting.copy(record=waiting.record!!.copy(stage=PaymentStage.SUCCESS,error=null)).toTopUpCheckoutState(CoinPurchaseState("epoch",CoinPurchaseStatus.AWAITING_FULFILLMENT)))
+    }
+    @Test fun `another purchase proof cannot hide an original historical unresolved order`() {
+        val original=payment(PaymentStage.UNCERTAIN,"payment_unconfirmed").let {
+            it.copy(record=it.record!!.copy(initialized=InitializedPayment("order","official","google_play","sdk"),officialResultUnconfirmed=true))
+        }
+        val checkout=original.toTopUpCheckoutState(CoinPurchaseState("epoch",CoinPurchaseStatus.AWAITING_FULFILLMENT,storePurchaseConfirmed=true))
+        assertTrue(checkout is TopUpCheckoutState.Failed)
+        assertFalse(corePaymentPresentation(original).canStartPurchase)
+    }
+
     @Test fun `unknown official result provides status check while real purchase remains busy`() {
         val state = payment(PaymentStage.UNCERTAIN, "payment_unconfirmed").let {
             it.copy(record = it.record!!.copy(officialResultUnconfirmed = true,

@@ -13,6 +13,8 @@ import java.io.File
 internal class LiveFeatureViewModel(application:Application):AndroidViewModel(application) {
     var personas by mutableStateOf<List<LivePersona>>(emptyList());private set
     var loading by mutableStateOf(false);private set
+    var refreshing by mutableStateOf(false);private set
+    var refreshRevision by mutableLongStateOf(0);private set
     var error by mutableStateOf<String?>(null);private set
     var hasMore by mutableStateOf(false);private set
     var room by mutableStateOf<LiveRoomController?>(null);private set
@@ -41,7 +43,7 @@ internal class LiveFeatureViewModel(application:Application):AndroidViewModel(ap
         recoveryJob=viewModelScope.launch { try { recoverLiveOperations(api,ledger,analytics=boundAnalytics) } catch(c:CancellationException){throw c} catch(_:Exception){ /* Retain original operations for retry. */ } }
     }
     fun refresh(){load(true)}
-    fun more(){if(hasMore)load(false)}
+    fun more(){if(hasMore && error==null)load(false)}
     fun retry(){load(failedRefresh,true)}
     private fun load(refresh:Boolean,isRetry:Boolean=false){
         if(loading)return
@@ -49,18 +51,19 @@ internal class LiveFeatureViewModel(application:Application):AndroidViewModel(ap
         val operation=if(isRetry)failedOperation else if(page==0)"initial" else if(refresh)"refresh" else "load_more"
         failedOperation=operation
         val events=analytics
-        failedRefresh=refresh;loading=true;error=null
+        failedRefresh=refresh;refreshing=refresh && operation!="initial";loading=true;error=null
         loadJob=viewModelScope.launch {
             try {
                 val result=LiveParsers.personas(api.request("GET",LivePaths.personas(target,BuildConfig.VISUAL_PAGE_SIZE)),target,BuildConfig.VISUAL_PAGE_SIZE)
                 if(owner!=boundOwner||generation!=serial)return@launch
                 personas=(if(refresh)result.items else personas+result.items).distinctBy{it.id}
                 page=target;hasMore=result.hasMore
+                if(refresh)refreshRevision++
                 events.event("list_load_result",mapOf("source" to "live","operation" to operation,"page" to target,
                     "is_retry" to isRetry,"is_success" to true,"item_count" to result.items.size,"total_loaded" to personas.size,"has_more" to hasMore))
             }catch(c:CancellationException){throw c}
             catch(_:Exception){if(owner==boundOwner&&generation==serial){error="LIVE_CATALOG_UNAVAILABLE";events.event("list_load_result",mapOf("source" to "live","operation" to operation,"page" to target,"is_retry" to isRetry,"is_success" to false,"stage" to "fetch","fail_reason" to "unavailable"))}}
-            finally{if(owner==boundOwner&&generation==serial)loading=false}
+            finally{if(owner==boundOwner&&generation==serial){loading=false;refreshing=false}}
         }
     }
     fun open(persona:LivePersona,source:String="live"){
@@ -75,6 +78,6 @@ internal class LiveFeatureViewModel(application:Application):AndroidViewModel(ap
         viewModelScope.launch { recoveryJob?.join();if(room===next) next.enter() }
     }
     fun leave(){closeCurrent();room=null;selectedPersona=null;reloadRevision++}
-    fun release(){generation++;recoveryJob?.cancel();loadJob?.cancel();closeCurrent();closingControllers.clear();room=null;selectedPersona=null;personas=emptyList();page=0;loading=false;error=null;hasMore=false;owner=null;gateway=null;store=null}
+    fun release(){generation++;recoveryJob?.cancel();loadJob?.cancel();closeCurrent();closingControllers.clear();room=null;selectedPersona=null;personas=emptyList();page=0;loading=false;refreshing=false;refreshRevision=0;error=null;hasMore=false;owner=null;gateway=null;store=null}
     override fun onCleared(){release()}
 }

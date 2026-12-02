@@ -38,13 +38,14 @@ class LiveCatalogLayoutTest {
         assertBounds(brand,compose.onNodeWithText("Zorv").fetchSemanticsNode().boundsInRoot)
         assertBounds(tab,compose.onNodeWithText("VIDEO").fetchSemanticsNode().boundsInRoot)
     }
-    @Test fun refreshFooterIsBelowLastCardInsteadOfOccupyingSecondColumn() {
+    @Test fun normalCatalogDoesNotShowPersistentRefreshOrLoadMoreButtons() {
         compose.setContent { MaterialTheme {
             LiveCatalogScreen(listOf(LivePersonaUi("host","Host")),false,null,false,emptyList(),null,{},{},{},{},{},{},35,{})
         } }
-        val card=compose.onNodeWithText("Host").fetchSemanticsNode().boundsInRoot
-        val refresh=compose.onNodeWithText("Refresh").fetchSemanticsNode().boundsInRoot
-        assertTrue("Paging footer must be below the last card",refresh.top>=card.bottom)
+        compose.onNodeWithText("Host").assertIsDisplayed()
+        compose.onNodeWithText("Refresh").assertDoesNotExist()
+        compose.onNodeWithText("Load more").assertDoesNotExist()
+        compose.onNodeWithText("More").assertDoesNotExist()
     }
     private fun assertBounds(expected:Rect,actual:Rect) {
         assertEquals("left",expected.left,actual.left,1f)

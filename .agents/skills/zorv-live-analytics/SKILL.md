@@ -15,3 +15,10 @@ description: Implement or review Zorv live product analytics, event routing, roo
 - Verify scope routing, parameter privacy, ownership, retry/dedupe, room/Feed/replay failure paths, real lifecycle/visibility, and unchanged payment behavior. Run dev tests/build/lint and available emulator tests. Record local checks separately from platform collection acceptance.
 
 - Repository references: [event contract](../../../docs/reference/直播埋点规范-v1.0.5.md) and [implementation record](../../../docs/直播埋点接入说明.md). Read these when verifying event coverage and boundaries.
+
+## Live catalog refresh and paging UX
+
+- Normal Live grid uses pull-to-refresh and near-end automatic paging, no persistent Refresh/Load More buttons. Reuse current owner-fenced VM requests and list_load_result fields; no endpoint changes or new analytics success events.
+- Initial load has centered progress; a user refresh uses top pull indicator and preserves existing cards until the first page succeeds. Pagination uses full-span footer progress. Empty content remains scrollable/pullable and offers Refresh; initial failure offers Retry. With retained content, failed refresh/paging keeps cards and shows an explicit footer Retry without auto-retry loops.
+- Gate automatic paging on foreground visibility, nonempty data, hasMore, !loading and no error; remember the requested tail per visit/content generation so recomposition cannot submit duplicate requests before loading updates. A completed new page/tail permits another request; error or end waits for explicit user action. Short pages may fill the viewport through sequential loads; avoid concurrent requests and runaway repeated same-tail calls.
+- Manual refresh must be accepted even while paging is finishing only according to existing loading guards; do not reset/clear user content or steal Home/other-tab scroll state. Grid state is remembered through room overlays and uses stable persona keys. Test gestures, paging threshold, busy/recomposition, empty/errors/retry and preserved header/bottom bounds.

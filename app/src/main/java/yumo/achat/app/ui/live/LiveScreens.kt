@@ -10,6 +10,16 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material.ExperimentalMaterialApi
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
+import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.collect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -42,20 +52,42 @@ internal data class LiveRoomUi(val name:String,val avatarUrl:String?=null,val au
 internal fun liveElapsedText(seconds:Long):String = "%02d:%02d".format(java.util.Locale.ROOT,seconds.coerceAtLeast(0)/60,seconds.coerceAtLeast(0)%60)
 internal fun liveGiftEnabled(available:Boolean,busy:Boolean)=available && !busy
 
+@OptIn(ExperimentalMaterialApi::class)
 @Composable
-internal fun LiveCatalogScreen(items:List<LivePersonaUi>,loading:Boolean,error:String?,hasMore:Boolean,categories:List<LiveCategoryUi>,selectedCategory:String?,onCategory:(String)->Unit,onRefresh:()->Unit,onMore:()->Unit,onOpen:(LivePersonaUi)->Unit,onBalance:()->Unit,onProfile:()->Unit,balance:Int,bottomBar:@Composable ()->Unit) {
+internal fun LiveCatalogScreen(items:List<LivePersonaUi>,loading:Boolean,error:String?,hasMore:Boolean,categories:List<LiveCategoryUi>,selectedCategory:String?,onCategory:(String)->Unit,onRefresh:()->Unit,onMore:()->Unit,onOpen:(LivePersonaUi)->Unit,onBalance:()->Unit,onProfile:()->Unit,balance:Int,bottomBar:@Composable ()->Unit,
+    refreshing:Boolean=false,onRetry:()->Unit=onRefresh,active:Boolean=true,refreshRevision:Long=0) {
+ val lifecycle=LocalLifecycleOwner.current.lifecycle
+ val gridState=rememberLazyGridState()
+ val paging=remember {LivePagingGate()}
+ val moreCallback by rememberUpdatedState(onMore)
+ val pullState=rememberPullRefreshState(refreshing=loading && refreshing,onRefresh={
+    if(!loading && active && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))onRefresh()
+ })
+ LaunchedEffect(gridState,items.size,items.lastOrNull()?.id,refreshRevision,loading,refreshing,error,hasMore,active,lifecycle) {
+    if(!active)return@LaunchedEffect
+    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+        snapshotFlow {gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1}.collect {last ->
+            if(paging.claim(refreshRevision,items.size,items.lastOrNull()?.id.orEmpty(),last,loading || refreshing,error!=null,hasMore,active))moreCallback()
+        }
+    }
+ }
  Column(Modifier.fillMaxSize().background(AchatDeepNavy).statusBarsPadding()
   .navigationBarsPadding().padding(horizontal=16.dp,vertical=8.dp)) {
   ZorvBrandHeader(balance,null,onProfile,{},onBalance,horizontalPadding=4.dp)
   if(categories.isNotEmpty()) androidx.compose.foundation.lazy.LazyRow(Modifier.fillMaxWidth().padding(horizontal=4.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
    items(categories,key={it.id}){ category -> FilterChip(selectedCategory==category.id,onClick={onCategory(category.id)},label={Text(category.name)}) }
   }
-  Box(Modifier.weight(1f)) {
-   if(items.isEmpty()) Column(Modifier.align(Alignment.Center).padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-    if(loading) CircularProgressIndicator(color=AchatCyan)
-    Text(error ?: stringResource(if(loading)R.string.live_loading else R.string.live_empty),color=Color.White)
-    if(!loading) TextButton(onClick=onRefresh){Text(stringResource(if(error!=null)R.string.live_retry else R.string.live_refresh))}
-   } else LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(vertical=16.dp),verticalArrangement=Arrangement.spacedBy(14.dp),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+  BoxWithConstraints(Modifier.weight(1f).pullRefresh(pullState,enabled=active).testTag("live-refresh-container")) {
+   val emptyHeight=maxHeight
+   LazyVerticalGrid(state=gridState,columns=GridCells.Fixed(2),modifier=Modifier.fillMaxSize().testTag("live-catalog-scroll"),
+       contentPadding=PaddingValues(vertical=16.dp),verticalArrangement=Arrangement.spacedBy(14.dp),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+    if(items.isEmpty()) item(key="empty",span={GridItemSpan(maxLineSpan)}) {
+     Column(Modifier.fillMaxWidth().heightIn(min=(emptyHeight-32.dp).coerceAtLeast(0.dp)).padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+      if(loading && !refreshing) CircularProgressIndicator(color=AchatCyan)
+      Text(error ?: stringResource(if(loading)R.string.live_loading else R.string.live_empty),color=Color.White)
+      if(!loading) TextButton(onClick=if(error!=null)onRetry else onRefresh){Text(stringResource(if(error!=null)R.string.live_retry else R.string.live_refresh))}
+     }
+    }
     items(items,key={it.id}){ item ->
      Box(Modifier.fillMaxWidth().aspectRatio(.63f).clip(RoundedCornerShape(24.dp)).background(AchatSurface).border(1.dp,Color.White.copy(alpha=.08f),RoundedCornerShape(24.dp)).clickable{onOpen(item)}) {
       AsyncImage(item.avatarUrl,item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
@@ -67,13 +99,14 @@ internal fun LiveCatalogScreen(items:List<LivePersonaUi>,loading:Boolean,error:S
       }
      }
     }
-    item(span={GridItemSpan(maxLineSpan)}) { Column {
-     if(loading) CircularProgressIndicator(color=AchatCyan)
-     error?.let {Text(it,color=Color.White)}
-     if(hasMore || error!=null) TextButton(onClick=onMore,enabled=!loading){Text(stringResource(if(error!=null)R.string.live_retry else R.string.live_more))}
-     TextButton(onClick=onRefresh,enabled=!loading){Text(stringResource(R.string.live_refresh))}
-    } }
+    if(items.isNotEmpty()) item(key="paging",span={GridItemSpan(maxLineSpan)}) {
+     Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally) {
+      if(loading && !refreshing) CircularProgressIndicator(color=AchatCyan,modifier=Modifier.testTag("live-pagination-loading"))
+      error?.let {Text(it,color=Color.White);TextButton(onClick=onRetry,enabled=!loading){Text(stringResource(R.string.live_retry))}}
+     }
+    }
    }
+   PullRefreshIndicator(loading && refreshing,pullState,Modifier.align(Alignment.TopCenter).testTag("live-pull-refresh"),backgroundColor=AchatSurface,contentColor=AchatCyan)
   }
   bottomBar()
  }

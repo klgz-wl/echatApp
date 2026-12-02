@@ -93,7 +93,7 @@ class PurchaseRouter @Inject constructor(private val dispatcher: PurchaseFlowDis
 
     /** Play 恢复事件只让新流程查单，不能提前消费旧流程的真实到账通知。 */
     suspend fun recoveredPurchase(orderId: String?) {
-        payments.engine.recharge(orderId)
+        payments.engine.recharge(orderId,confirmedStorePurchase=true)
     }
 
     /** 明确区分首次旧流程到账、已由 Core 接管及未知通知，避免未知订单触发成功 UI。 */

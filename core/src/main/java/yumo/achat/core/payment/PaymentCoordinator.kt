@@ -92,18 +92,17 @@ class PaymentCoordinator @Inject constructor(val engine: PaymentEngine, private 
             state.value.record?.let { engine.expireCheckout(it.key) }
             sessions.synchronize()
             foreground.value = true
-            if (returnedOrder != null) {
-                delay(1500)
-                if (foreground.value && sessions.current?.epoch == returnedOrder.first)
-                    engine.officialResultUnconfirmed(returnedOrder.second)
+            if (returnedOrder != null && foreground.value) {
+                returnedOrder.first?.let { epoch ->
+                    reconcileReturnedOfficialOrder(engine,epoch,returnedOrder.second){sessions.current?.epoch}
+                }
             }
         }
     }
     /** Capture order identity at host pause, not whichever order is visible after resume. */
     fun officialCheckoutReturned(epoch: String, key: String) {
         scope.launch {
-            delay(1500)
-            if (sessions.current?.epoch == epoch) engine.officialResultUnconfirmed(key)
+            reconcileReturnedOfficialOrder(engine,epoch,key){sessions.current?.epoch}
         }
     }
 
@@ -186,4 +185,15 @@ internal fun shouldAutoPollPayment(record: PaymentRecord?): Boolean {
         PaymentStage.AWAITING_FULFILLMENT,
         PaymentStage.UNCERTAIN,
     ) && record.initialized?.channelType == "official"
+}
+
+/** A lifecycle return is not a billing result. Read the captured order without opening or retrying checkout. */
+internal suspend fun reconcileReturnedOfficialOrder(engine:PaymentEngine,epoch:String,key:String,currentEpoch:()->String?) {
+    if(currentEpoch()!=epoch)return
+    val snapshot=engine.state.value
+    val record=snapshot.record?.takeIf{snapshot.epoch==epoch&&it.key==key&&it.productType=="diamond"&&
+        it.initialized?.channelType=="official"&&it.unresolved&&it.stage in setOf(
+            PaymentStage.OFFICIAL_LAUNCHED,PaymentStage.UNCERTAIN,PaymentStage.AWAITING_FULFILLMENT)}?:return
+    if(record.orderId.isNullOrBlank())return
+    withTimeoutOrNull(15_000){engine.checkStatus(key,expectedEpoch=epoch)}
 }

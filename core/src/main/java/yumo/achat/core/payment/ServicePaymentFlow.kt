@@ -66,8 +66,11 @@ class ServicePaymentFlow @Inject constructor(private val engine: PaymentEngine,
             cancelledOrUnavailable=result.status==CoinPurchaseStatus.CANCELLED,
             consumed=result.status==CoinPurchaseStatus.COMPLETED&&!billingConfiguration.backendOwnedFulfillment,
             userCancelled=result.status==CoinPurchaseStatus.CANCELLED,
-            pendingStorePurchase=result.status==CoinPurchaseStatus.PENDING,sdkLaunchAccepted=true)
-        if (fulfilled && sessions.current?.epoch == epoch) purchases.backendFulfilled(epoch)
+            pendingStorePurchase=result.status==CoinPurchaseStatus.PENDING,sdkLaunchAccepted=true,
+            purchased=result.storePurchaseConfirmed&&billingConfiguration.backendOwnedFulfillment)
+        val currentPurchase=purchases.state.value
+        if (fulfilled && sessions.current?.epoch == epoch && currentPurchase.epoch==epoch && currentPurchase.revision==result.revision)
+            purchases.backendFulfilled(epoch)
     }
 }
 
