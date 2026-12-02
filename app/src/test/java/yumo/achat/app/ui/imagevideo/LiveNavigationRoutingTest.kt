@@ -10,8 +10,8 @@ class LiveNavigationRoutingTest {
         assertEquals(ImageToVideoDestination.Templates, route.destination)
         assertEquals("live", bottomNavigationAnalyticsName(6))
     }
-    @Test fun `me exposes live history without replacing drama history`() {
-        assertEquals(true, meMenuEntries().map { it.name }.contains("LiveHistory"))
+    @Test fun `me hides live replay entry while preserving drama history`() {
+        assertEquals(false, meMenuEntries().map { it.name }.contains("LiveHistory"))
         assertEquals(true, meMenuEntries().map { it.name }.contains("WatchHistory"))
     }
     @Test fun `live checkout returns to the live source`() {

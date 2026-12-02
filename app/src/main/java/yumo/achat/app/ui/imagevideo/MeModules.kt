@@ -33,7 +33,7 @@ import yumo.achat.core.backend.WalletTransaction
 import java.util.Locale
 
 internal enum class MeMenuEntry { Creations, WatchHistory, Feedback, DiamondHistory, Privacy, Terms, Version, LiveHistory }
-internal fun meMenuEntries() = listOf(MeMenuEntry.Creations, MeMenuEntry.WatchHistory, MeMenuEntry.LiveHistory, MeMenuEntry.Feedback, MeMenuEntry.DiamondHistory, MeMenuEntry.Privacy, MeMenuEntry.Terms, MeMenuEntry.Version)
+internal fun meMenuEntries() = listOf(MeMenuEntry.Creations, MeMenuEntry.WatchHistory, MeMenuEntry.Feedback, MeMenuEntry.DiamondHistory, MeMenuEntry.Privacy, MeMenuEntry.Terms, MeMenuEntry.Version)
 
 @Composable
 internal fun MeMenuRow(entry: MeMenuEntry, onClick: () -> Unit) {
