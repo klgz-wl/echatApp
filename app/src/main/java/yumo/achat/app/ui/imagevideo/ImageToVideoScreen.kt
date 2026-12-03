@@ -73,6 +73,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -142,6 +144,7 @@ import java.util.Currency
 import java.util.Locale
 import java.net.URI
 import org.json.JSONArray
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.Dispatchers
@@ -779,6 +782,7 @@ private fun ImageToVideoHomeScreen(
     var showDramaHistory by rememberSaveable(startupSession.userId, startupSession.epoch, homeGateRevision) { mutableStateOf(false) }
     var dramaNavigationSerial by rememberSaveable(startupSession.userId, startupSession.epoch, homeGateRevision) { mutableStateOf(0L) }
     val dramaSaveableState=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val creationsSaveableState=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var subscriptionReturnDestination by rememberSaveable { mutableStateOf(ImageToVideoDestination.Templates) }
     val dramaViewModel: ShortDramaPlayerViewModel = viewModel()
     val homeFeedViewModel: HomeFeedViewModel = viewModel()
@@ -850,6 +854,7 @@ private fun ImageToVideoHomeScreen(
     var taskHistoryPaginationLoading by remember { mutableStateOf(false) }
     var taskHistoryPaginationError by remember { mutableStateOf<String?>(null) }
     var taskHistoryRefreshSerial by remember { mutableIntStateOf(0) }
+    var taskHistoryAcceptedRevision by remember { mutableIntStateOf(0) }
     var shouldRefreshUnfinishedTaskStatus by remember { mutableStateOf(false) }
     var templateEdgeHintRes by remember { mutableStateOf<Int?>(null) }
     var templateEdgeHintSerial by remember { mutableIntStateOf(0) }
@@ -1098,7 +1103,7 @@ private fun ImageToVideoHomeScreen(
     }
 
     fun loadMoreMyTasks() {
-        if (!taskHistoryHasMore || taskHistoryPaginationLoading) return
+        if (!taskHistoryHasMore || taskHistoryPaginationLoading || isLoadingTaskHistory) return
         taskHistoryPaginationLoading = true
         taskHistoryPaginationError = null
         val refreshSerialAtStart = taskHistoryRefreshSerial
@@ -1119,7 +1124,7 @@ private fun ImageToVideoHomeScreen(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (refreshSerialAtStart == taskHistoryRefreshSerial) {
+                if (refreshSerialAtStart == taskHistoryRefreshSerial && destination == ImageToVideoDestination.MyTasks) {
                     taskHistoryPaginationError = context.diagnosticMessage(
                         context.getString(R.string.task_history_load_more_retry),
                         businessOperationDiagnostic(error, "E-501"),
@@ -1693,27 +1698,30 @@ private fun ImageToVideoHomeScreen(
     LaunchedEffect(destination, taskHistoryRefreshSerial) {
         if (destination != ImageToVideoDestination.MyTasks) return@LaunchedEffect
         if (selectedResultTask != null) return@LaunchedEffect
+        val refreshSerialAtStart = taskHistoryRefreshSerial
+        fun currentHistoryRequest() = isActive && refreshSerialAtStart == taskHistoryRefreshSerial && destination == ImageToVideoDestination.MyTasks
         val shouldPollUnfinished = shouldRefreshUnfinishedTaskStatus
         shouldRefreshUnfinishedTaskStatus = false
         try {
-            if (!ownsTaskSession()) return@LaunchedEffect
+            if (!currentHistoryRequest() || !ownsTaskSession()) return@LaunchedEffect
             if (shouldPollUnfinished) {
                 sessionTasks.filterNot { it.isFinished }.forEach { trackedTask ->
-                    if (!ownsTaskSession()) return@LaunchedEffect
+                    if (!currentHistoryRequest() || !ownsTaskSession()) return@LaunchedEffect
                     val response = try { repository.getVisualGenerationTask(trackedTask.taskId) }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { null }
-                    if (!ownsTaskSession()) return@LaunchedEffect
+                    if (!currentHistoryRequest() || !ownsTaskSession()) return@LaunchedEffect
                     response?.toTrackedGenerationTask(trackedTask.title, previous = trackedTask)
                         ?.let(::applyTrackedGenerationTaskUpdate)
                 }
             }
             val resources = repository.generatedResources()
-            if (!ownsTaskSession()) return@LaunchedEffect
+            if (!currentHistoryRequest() || !ownsTaskSession()) return@LaunchedEffect
             val historyTasks = resources.items.map { resource ->
                 resource.toTrackedGenerationTask(defaultTaskTitle)
             }
             serverHistoryTasks = historyTasks
+            taskHistoryAcceptedRevision++
             taskHistoryPage = resources.page
             taskHistoryHasMore = resources.hasMore
             taskHistoryPaginationError = null
@@ -1727,6 +1735,7 @@ private fun ImageToVideoHomeScreen(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
+            if (!currentHistoryRequest() || !ownsTaskSession()) return@LaunchedEffect
             taskHistoryError = context.diagnosticMessage(
                 operationUserMessage(error, context.getString(R.string.task_history_load_error)),
                 businessOperationDiagnostic(error, "E-501"),
@@ -2172,6 +2181,7 @@ private fun ImageToVideoHomeScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
+                    creationsSaveableState.SaveableStateProvider("my-creations") {
                     MyTasksScreen(
                         tasks = trackedTasks,
                         isLoading = isLoadingTaskHistory,
@@ -2179,12 +2189,15 @@ private fun ImageToVideoHomeScreen(
                         onBack = { destination = ImageToVideoDestination.Templates },
                         onOpenTask = ::openGenerationResult,
                         onRefresh = { refreshMyTasks(pollUnfinishedTasks = true) },
+                        refreshRevision = taskHistoryAcceptedRevision,
+                        active = liveViewModel.room == null && !showLiveHistory && !showDramaHistory,
                         hasMore = taskHistoryHasMore,
                         paginationLoading = taskHistoryPaginationLoading,
                         paginationError = taskHistoryPaginationError,
                         onLoadMore = ::loadMoreMyTasks,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    }
                 }
             }
 
@@ -3348,11 +3361,40 @@ internal fun MyTasksScreen(
     paginationError: String? = null,
     onLoadMore: () -> Unit = {},
     modifier: Modifier = Modifier,
+    refreshRevision: Int = 0,
+    active: Boolean = true,
 ) {
     BackHandler(onBack = onBack)
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, _ -> resumed = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var claimedTail by remember(refreshRevision) { mutableStateOf<Pair<Int, String>?>(null) }
+    val rows = tasks.chunked(2)
+    val tail = tasks.lastOrNull()?.taskId
+    val currentLoadMore by rememberUpdatedState(onLoadMore)
+    val nearEnd by remember(listState) { derivedStateOf {
+        val layout = listState.layoutInfo
+        layout.totalItemsCount > 0 && (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= layout.totalItemsCount - 3
+    } }
+    LaunchedEffect(nearEnd, tasks.size, tail, refreshRevision, isLoading, paginationLoading, paginationError, errorMessage, hasMore, active, resumed) {
+        if (nearEnd && tasks.isNotEmpty() && hasMore && !isLoading && !paginationLoading &&
+            paginationError.isNullOrBlank() && errorMessage.isNullOrBlank() && active && resumed) {
+            val key = tasks.size to requireNotNull(tail)
+            if (claimedTail != key) {
+                // Claim before invoking parent: loading state may not be published synchronously.
+                claimedTail = key
+                currentLoadMore()
+            }
+        }
+    }
     val pullRefreshState = rememberPullRefreshState(
         refreshing = isLoading,
-        onRefresh = onRefresh,
+        onRefresh = { if (active && resumed && !isLoading && !paginationLoading) onRefresh() },
     )
     Column(
         modifier = modifier
@@ -3362,97 +3404,57 @@ internal fun MyTasksScreen(
     ) {
         MeDetailHeader(stringResource(R.string.me_creations), onBack)
         Spacer(Modifier.height(14.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .pullRefresh(pullRefreshState),
-        ) {
-            Column(Modifier.fillMaxSize()) {
-                if (isLoading) {
-                    Text(
-                        text = stringResource(R.string.task_history_loading),
-                        color = AchatCyan,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(Modifier.height(10.dp))
+        Box(Modifier.fillMaxWidth().weight(1f).pullRefresh(pullRefreshState)) {
+            if (tasks.isNotEmpty()) {
+                TemplateMediaPreloader(
+                    videoTargets = tasks.myTaskVideoPreloadTargets(),
+                    imageUrls = tasks.myTaskImagePrefetchUrls(),
+                )
+            }
+            androidx.compose.foundation.lazy.LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().testTag("my-creations-list"),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (isLoading) item(key = "loading") {
+                    Text(stringResource(R.string.task_history_loading), color = AchatCyan,
+                        fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
-                if (!errorMessage.isNullOrBlank()) {
-                    Text(
-                        text = errorMessage,
-                        color = AchatPink,
-                        fontSize = 10.sp,
-                    )
-                    Spacer(Modifier.height(10.dp))
+                if (!errorMessage.isNullOrBlank()) item(key = "error") {
+                    Text(errorMessage, color = AchatPink, fontSize = 10.sp,
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = active && resumed && !isLoading && !paginationLoading, onClick = onRefresh).padding(vertical = 8.dp))
                 }
-                if (shouldShowEmptyTasksCard(tasks.size, isLoading, errorMessage)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
+                if (shouldShowEmptyTasksCard(tasks.size, isLoading, errorMessage)) item(key = "empty") {
+                    Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.TopCenter) {
                         EmptyTasksCard(modifier = Modifier.padding(top = 142.dp))
                     }
-                } else if (tasks.isNotEmpty()) {
-                    TemplateMediaPreloader(
-                        videoTargets = tasks.myTaskVideoPreloadTargets(),
-                        imageUrls = tasks.myTaskImagePrefetchUrls(),
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        tasks.chunked(2).forEach { row ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                row.forEach { task ->
-                                    CreationCard(task, onOpen = { onOpenTask(task) }, modifier = Modifier.weight(1f))
-                                }
-                                if (row.size == 1) Spacer(Modifier.weight(1f))
-                            }
+                }
+                items(rows.size, key = { index -> "row:${rows[index].first().taskId}" }) { index ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        rows[index].forEach { task ->
+                            CreationCard(task, onOpen = { onOpenTask(task) }, modifier = Modifier.weight(1f))
                         }
-                        if (paginationLoading) {
-                            Text(
-                                text = stringResource(R.string.task_history_loading_more),
-                                color = AchatCyan,
-                                modifier = Modifier.align(Alignment.CenterHorizontally),
-                            )
-                        } else if (!paginationError.isNullOrBlank()) {
-                            Text(
-                                text = paginationError,
-                                color = AchatPink,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .align(Alignment.CenterHorizontally)
-                                    .clickable(onClick = onLoadMore)
-                                    .padding(8.dp),
-                            )
-                        } else if (hasMore) {
-                            Text(
-                                text = stringResource(R.string.task_history_load_more),
-                                color = AchatCyan,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .align(Alignment.CenterHorizontally)
-                                    .clickable(onClick = onLoadMore)
-                                    .padding(8.dp),
-                            )
-                        }
+                        if (rows[index].size == 1) Spacer(Modifier.weight(1f))
                     }
-                } else {
-                    Spacer(Modifier.weight(1f))
+                }
+                if (paginationLoading) item(key = "append-loading") {
+                    Box(Modifier.fillMaxWidth(),contentAlignment = Alignment.Center) {
+                        Text(stringResource(R.string.task_history_loading_more), color = AchatCyan)
+                    }
+                } else if (!paginationError.isNullOrBlank()) item(key = "append-error") {
+                    Box(Modifier.fillMaxWidth(),contentAlignment = Alignment.Center) {
+                        Text(paginationError, color = AchatPink, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable(enabled = active && resumed && !isLoading && !paginationLoading, onClick = onLoadMore).padding(8.dp))
+                    }
+                }
+                if (tasks.isEmpty() && !shouldShowEmptyTasksCard(tasks.size, isLoading, errorMessage)) item(key = "empty-scroll-space") {
+                    Spacer(Modifier.fillParentMaxHeight())
                 }
             }
             PullRefreshIndicator(
-                refreshing = isLoading,
-                state = pullRefreshState,
+                refreshing = isLoading, state = pullRefreshState,
                 modifier = Modifier.align(Alignment.TopCenter),
-                backgroundColor = Color(0xF0080B12),
-                contentColor = AchatCyan,
+                backgroundColor = Color(0xF0080B12), contentColor = AchatCyan,
             )
         }
     }

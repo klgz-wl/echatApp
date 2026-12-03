@@ -5,8 +5,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.ExperimentalMaterialApi
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.collect
+import yumo.achat.app.ui.live.LivePagingGate
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -96,63 +110,112 @@ internal fun diamondRecordTime(raw: String): String {
 }
 
 
+@OptIn(ExperimentalMaterialApi::class)
 @Composable
 internal fun DiamondHistoryScreen(loadPage: suspend (Int) -> List<WalletTransaction>, onBack: () -> Unit) {
     val analytics = yumo.achat.app.ui.live.LocalLiveAnalytics.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val loader by rememberUpdatedState(loadPage)
     var records by remember { mutableStateOf(emptyList<WalletTransaction>()) }
-    var page by remember { mutableIntStateOf(1) }
+    var requestedPage by remember { mutableIntStateOf(1) }
+    var nextPage by remember { mutableIntStateOf(1) }
     var hasMore by remember { mutableStateOf(true) }
     var loading by remember { mutableStateOf(true) }
+    var refreshing by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    var revision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(page, revision) {
-        val retryAttempt = failed
-        val operation = if (page == 1) "refresh" else "load_more"
-        loading = true
-        failed = false
-        try {
-            val result = loadPage(page)
-            records = (if (page == 1) result else records + result).distinctBy { it.id }
-            hasMore = result.size >= 20
-            analytics.event("records_load_result", mapOf("source" to "records", "operation" to operation, "is_retry" to retryAttempt, "is_success" to true))
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) {
-            failed = true
-            analytics.event("records_load_result", mapOf("source" to "records", "operation" to operation, "is_retry" to retryAttempt, "is_success" to false, "fail_reason" to "unavailable"))
-        }
-        finally { loading = false }
+    var retryAttempt by remember { mutableStateOf(false) }
+    var requestSerial by remember { mutableIntStateOf(0) }
+    var refreshRevision by remember { mutableLongStateOf(0L) }
+    val listState = rememberLazyListState()
+    val paging = remember { LivePagingGate() }
+    fun request(page: Int, retry: Boolean = false) {
+        if (loading || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        requestedPage = page; retryAttempt = retry
+        refreshing = page == 1
+        loading = true; failed = false; requestSerial++
     }
+    LaunchedEffect(requestSerial, lifecycle) {
+        val serial = requestSerial
+        val page = requestedPage
+        val retry = retryAttempt
+        val operation = if (page == 1) "refresh" else "load_more"
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            // Lifecycle cancellation must not restart an already accepted request on every resume.
+            if (!loading || serial != requestSerial) return@repeatOnLifecycle
+            try {
+                val result = loader(page)
+                if (!currentCoroutineContext().isActive || serial != requestSerial) return@repeatOnLifecycle
+                records = (if (page == 1) result else records + result).distinctBy { it.id }
+                nextPage = page + 1
+                hasMore = result.size >= 20
+                if (page == 1) refreshRevision++
+                failed = false
+                analytics.event("records_load_result", mapOf("source" to "records", "operation" to operation, "is_retry" to retry, "is_success" to true))
+                loading = false; refreshing = false
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (currentCoroutineContext().isActive && serial == requestSerial) {
+                    failed = true; loading = false; refreshing = false
+                    analytics.event("records_load_result", mapOf("source" to "records", "operation" to operation, "is_retry" to retry, "is_success" to false, "fail_reason" to "unavailable"))
+                }
+            }
+        }
+    }
+    LaunchedEffect(listState, records.size, records.lastOrNull()?.id, refreshRevision, loading, failed, hasMore, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collect { last ->
+                if (paging.claim(refreshRevision, records.size, records.lastOrNull()?.id.orEmpty(), last, loading, failed, hasMore, true)) request(nextPage)
+            }
+        }
+    }
+    val pullState = rememberPullRefreshState(loading && refreshing, onRefresh = { request(1) })
     BackHandler(onBack = onBack)
     Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF211039), Color(0xFF07060F), Color(0xFF210A1C))))
         .statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
         MeDetailHeader(stringResource(R.string.me_diamond_history), onBack)
         Spacer(Modifier.height(24.dp))
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            records.forEach { record ->
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                    .background(Brush.linearGradient(listOf(Color(0x26FFFFFF), Color(0x08FFFFFF))))
-                    .border(1.dp, Color.White.copy(alpha = .08f), RoundedCornerShape(16.dp)).padding(17.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(44.dp).background(Color(0x1AA855F7), RoundedCornerShape(12.dp))
-                        .border(1.dp, Color(0x4DA855F7), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                        Icon(painterResource(if (walletTransactionDisplayAmount(record.amount, record.type) >= 0) R.drawable.ic_me_diamond else R.drawable.ic_history_video),
-                            null, tint = Color(0xFFC084FC), modifier = Modifier.size(20.dp))
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().pullRefresh(pullState)) {
+            val emptyHeight = maxHeight
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("diamond-history-scroll"), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (records.isEmpty()) item(key = "empty") {
+                    Column(Modifier.fillMaxWidth().heightIn(min = emptyHeight).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        if (loading && !refreshing) CircularProgressIndicator(color = AchatCyan)
+                        if (!loading && !failed) {
+                            Text(stringResource(R.string.me_history_empty), color = AchatMuted)
+                            TextButton(onClick = { request(1) }) { Text(stringResource(R.string.live_refresh), color = AchatCyan) }
+                        }
+                        if (failed) TextButton(onClick = { request(requestedPage, true) }, modifier = Modifier.testTag("diamond-history-retry")) { Text(stringResource(R.string.me_history_retry), color = AchatPink) }
                     }
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(record.description?.takeIf { it.isNotBlank() } ?: record.type, color = Color.White,
-                            fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(diamondRecordTime(record.createdAt), color = AchatMuted, fontSize = 12.sp)
+                }
+                items(records, key = { "record:${it.id}" }) { record ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .background(Brush.linearGradient(listOf(Color(0x26FFFFFF), Color(0x08FFFFFF))))
+                        .border(1.dp, Color.White.copy(alpha = .08f), RoundedCornerShape(16.dp)).padding(17.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(44.dp).background(Color(0x1AA855F7), RoundedCornerShape(12.dp))
+                            .border(1.dp, Color(0x4DA855F7), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                            Icon(painterResource(if (walletTransactionDisplayAmount(record.amount, record.type) >= 0) R.drawable.ic_me_diamond else R.drawable.ic_history_video),
+                                null, tint = Color(0xFFC084FC), modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(record.description?.takeIf { it.isNotBlank() } ?: record.type, color = Color.White,
+                                fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(diamondRecordTime(record.createdAt), color = AchatMuted, fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(diamondAmountLabel(record.amount, record.type), color = if (walletTransactionDisplayAmount(record.amount, record.type) >= 0) Color(0xFF34D399) else Color(0xFFE2E8F0),
+                            fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(diamondAmountLabel(record.amount, record.type), color = if (walletTransactionDisplayAmount(record.amount, record.type) >= 0) Color(0xFF34D399) else Color(0xFFE2E8F0),
-                        fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+                if (records.isNotEmpty()) item(key = "status") {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (loading && !refreshing) CircularProgressIndicator(color = AchatCyan, modifier = Modifier.testTag("diamond-history-pagination-loading"))
+                        if (failed) TextButton(onClick = { request(requestedPage, true) }, modifier = Modifier.testTag("diamond-history-retry")) { Text(stringResource(R.string.me_history_retry), color = AchatPink) }
+                    }
                 }
             }
-            if (loading) Text(stringResource(R.string.task_history_loading), color = AchatCyan)
-            if (failed) TextButton(onClick = { revision++ }) { Text(stringResource(R.string.me_history_retry), color = AchatPink) }
-            if (!loading && !failed && records.isEmpty()) Text(stringResource(R.string.me_history_empty), color = AchatMuted)
-            if (!loading && !failed && hasMore) TextButton(onClick = { page++ }) { Text(stringResource(R.string.task_history_load_more), color = AchatCyan) }
+            PullRefreshIndicator(loading && refreshing, pullState, Modifier.align(Alignment.TopCenter).testTag("diamond-history-pull-refresh"), backgroundColor = Color(0xFF211039), contentColor = AchatCyan)
         }
     }
 }

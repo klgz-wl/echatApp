@@ -7,6 +7,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material.ExperimentalMaterialApi
+import androidx.compose.material.pullrefresh.*
+import yumo.achat.app.ui.live.LivePagingGate
+import kotlinx.coroutines.flow.collect
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -53,6 +59,7 @@ private fun <T> rememberDramaPage(owner: Any, key: String, identity: (T)->String
     return page
 }
 
+@OptIn(ExperimentalMaterialApi::class)
 @Composable
 internal fun ShortDramaDiscoveryScreen(gateway: ShortDramaDiscoveryGateway, balance: Int, isVip: Boolean?,
     onSettings: ()->Unit, onSubscription: ()->Unit, onBalance: ()->Unit, onNavigation: (Int)->Unit,
@@ -79,6 +86,12 @@ internal fun ShortDramaDiscoveryScreen(gateway: ShortDramaDiscoveryGateway, bala
         analytics.event(event, pageProperties + properties + mapOf("drama_id" to id, "entry_source" to source))
         onOpen(id, episode)
     }
+    val allListState=key(sort,tag){rememberLazyListState()}
+    DramaAutoPaging(all,allListState,destination=="all") { layout ->
+        layout.visibleItemsInfo.mapNotNull { (it.key as? String)?.takeIf { key->key.startsWith("all") && key.drop(3).toIntOrNull()!=null }?.drop(3)?.toIntOrNull() }.maxOrNull()?.let{it*3+2} ?: -1
+    }
+    val refreshLifecycle=LocalLifecycleOwner.current.lifecycle
+    val pullState=rememberPullRefreshState(all.refreshing,onRefresh={if(!all.loading && destination=="all" && refreshLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))all.reload()})
     val sectionState=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize().background(DramaBackground).statusBarsPadding().navigationBarsPadding().testTag("short-discovery").dramaExposure(exposureGate,"page","short_drama_page_expose",pageProperties)) {
         if(destination=="home") ZorvBrandHeader(balance,isVip,onSettings,{
@@ -87,7 +100,9 @@ internal fun ShortDramaDiscoveryScreen(gateway: ShortDramaDiscoveryGateway, bala
         else Box(Modifier.padding(horizontal=16.dp,vertical=8.dp)) {
             MeDetailHeader(stringResource(if(destination=="rank") R.string.drama_top_ten else R.string.drama_all),{destination="home"},R.string.drama_back_short)
         }
-        Box(Modifier.weight(1f)) { sectionState.SaveableStateProvider(destination) { LazyColumn(Modifier.fillMaxSize().testTag("drama-discovery-list"),contentPadding=PaddingValues(horizontal=20.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+        Box(Modifier.weight(1f).then(if(destination=="all")Modifier.pullRefresh(pullState) else Modifier)) { sectionState.SaveableStateProvider(destination) {
+            val listState=if(destination=="all")allListState else rememberLazyListState()
+            LazyColumn(Modifier.fillMaxSize().testTag("drama-discovery-list"),state=listState,contentPadding=PaddingValues(horizontal=20.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
             if(destination=="home") {
                 item { DramaBanner(gateway,detailGateway,onOpen,onSubscription,isVip,exposureGate) }
                 item { DramaSectionHeader(stringResource(R.string.drama_continue),{ analytics.event("short_drama_section_click",pageProperties + mapOf("module" to "history", "action" to "open_history")); onHistory() }) }
@@ -125,7 +140,7 @@ internal fun ShortDramaDiscoveryScreen(gateway: ShortDramaDiscoveryGateway, bala
                     }
                 }
             }
-            if(all.loading || all.failed || all.items.isEmpty()) item { DramaPageStatus(all) }
+            if((destination!="all" || all.items.isEmpty()) && (all.loading || all.failed || all.items.isEmpty())) item { DramaPageStatus(all) }
             val displayed=if(destination=="home")all.items.take(3) else all.items
             displayed.chunked(3).forEachIndexed { index,row -> item(key="all$index") {
                 Row(modifier=Modifier.dramaExposure(exposureGate,"all:$sort:$tag","short_drama_all_expose",pageProperties + mapOf("module" to "all", "sort" to sort, "tag" to tag, "item_count" to displayed.size)),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -133,18 +148,22 @@ internal fun ShortDramaDiscoveryScreen(gateway: ShortDramaDiscoveryGateway, bala
                     repeat(3-row.size) {Spacer(Modifier.weight(1f))}
                 }
             } }
-            if(destination!="home" && all.hasMore && !all.loading && !all.failed) item {
+            if(destination=="all" && all.items.isNotEmpty() && (all.loading || all.failed)) item { DramaPageStatus(all) }
+            if(destination!="home" && destination!="all" && all.hasMore && !all.loading && !all.failed) item {
                 TextButton(onClick=all::more,modifier=Modifier.fillMaxWidth()) {Text(stringResource(R.string.drama_load_more),color=AchatCyan)}
             }
-            item { TextButton(onClick={hot.reload(); all.reload(); history.reload()},modifier=Modifier.fillMaxWidth()) {
+            if(destination!="all") item { TextButton(onClick={hot.reload(); all.reload(); history.reload()},modifier=Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.home_mixed_refresh),color=AchatCyan)
             } }
         }
-        } }
+        }
+        if(destination=="all")PullRefreshIndicator(all.refreshing,pullState,Modifier.align(Alignment.TopCenter))
+        }
         BottomNavigation(4,onNavigation,fullBleed=true)
     }
 }
 
+@OptIn(ExperimentalMaterialApi::class)
 @Composable
 internal fun DramaHistoryScreen(gateway: ShortDramaDiscoveryGateway,onBack: ()->Unit,onOpen: (String,String?)->Unit,source:String="short") {
     val analytics=LocalDramaAnalytics.current
@@ -153,29 +172,38 @@ internal fun DramaHistoryScreen(gateway: ShortDramaDiscoveryGateway,onBack: ()->
     DramaDiscoveryPage("short_history","short_history",source)
     BackHandler(onBack=onBack)
     val page=rememberDramaPage(gateway,"complete-history",DramaHistoryEntry::dramaId,source=source) { gateway.shortDramaHistory(it,20) }
+    val listState=rememberLazyListState()
+    DramaAutoPaging(page,listState,true) {it.visibleItemsInfo.lastOrNull()?.index ?: -1}
+    val refreshLifecycle=LocalLifecycleOwner.current.lifecycle
+    val pullState=rememberPullRefreshState(page.refreshing,onRefresh={if(!page.loading && refreshLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))page.reload()})
     Column(Modifier.fillMaxSize().background(DramaBackground).statusBarsPadding().navigationBarsPadding().padding(16.dp).testTag("drama-history")) {
         MeDetailHeader(stringResource(R.string.me_watch_history),onBack)
-        LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(16.dp),contentPadding=PaddingValues(vertical=16.dp)) {
-            item { DramaPageStatus(page) }
+        Box(Modifier.weight(1f).pullRefresh(pullState)) {
+        LazyColumn(Modifier.fillMaxSize().testTag("drama-history-list"),state=listState,verticalArrangement=Arrangement.spacedBy(16.dp),contentPadding=PaddingValues(vertical=16.dp)) {
+            if(page.items.isEmpty())item { DramaPageStatus(page) }
             items(page.items,key={it.dramaId}) { entry -> HistoryCard(entry,Modifier.fillMaxWidth().dramaExposure(exposureGate,"history:${entry.dramaId}","short_drama_card_expose",pageProperties + mapOf("drama_id" to entry.dramaId,"position" to (page.items.indexOf(entry)+1)))) {
                 analytics.entrySource="short_history";analytics.dramaId=entry.dramaId;analytics.episodeId=entry.lastEpisodeId
                 analytics.event("feature_click",pageProperties + mapOf("action" to "short_drama_open","drama_id" to entry.dramaId,"episode_id" to entry.lastEpisodeId.orEmpty(),"position" to (page.items.indexOf(entry)+1),"entry_source" to "short_history"))
                 analytics.event("short_drama_history_click",pageProperties + mapOf("drama_id" to entry.dramaId,"episode_id" to entry.lastEpisodeId.orEmpty(),"position" to (page.items.indexOf(entry)+1),"entry_source" to "short_history"))
                 onOpen(entry.dramaId,entry.lastEpisodeId)
             } }
-            if(page.hasMore && !page.loading && !page.failed) item { TextButton(onClick=page::more,modifier=Modifier.fillMaxWidth()) {Text(stringResource(R.string.drama_load_more),color=AchatCyan)} }
-            item { TextButton(onClick=page::reload) {Text(stringResource(R.string.home_mixed_refresh),color=AchatCyan)} }
+            if(page.items.isNotEmpty() && (page.loading || page.failed))item { DramaPageStatus(page) }
+        }
+        PullRefreshIndicator(page.refreshing,pullState,Modifier.align(Alignment.TopCenter))
         }
     }
 }
 
 @Composable
 private fun <T> DramaPageStatus(page: DramaPageController<T>) {
-    if(page.loading) Box(Modifier.fillMaxWidth().padding(12.dp),contentAlignment=Alignment.Center) {CircularProgressIndicator(color=AchatCyan)}
+    if(page.loading && !page.refreshing) Box(Modifier.fillMaxWidth().padding(12.dp),contentAlignment=Alignment.Center) {CircularProgressIndicator(color=AchatCyan)}
     else if(page.failed) Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally) {
         Text(stringResource(R.string.drama_discovery_failed),color=AchatMuted)
         TextButton(onClick=page::more) {Text(stringResource(R.string.template_feed_retry),color=AchatCyan)}
-    } else if(page.items.isEmpty()) Text(stringResource(R.string.drama_discovery_empty),color=AchatMuted,modifier=Modifier.padding(12.dp))
+    } else if(page.items.isEmpty() && !page.loading) Column(Modifier.fillMaxWidth().heightIn(min=180.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+        Text(stringResource(R.string.drama_discovery_empty),color=AchatMuted,modifier=Modifier.padding(12.dp))
+        TextButton(onClick=page::reload){Text(stringResource(R.string.live_refresh),color=AchatCyan)}
+    }
 }
 
 @Composable
@@ -186,6 +214,21 @@ private fun DramaDiscoveryPage(page:String,variant:String,source:String) {
   lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
    analytics.event("page_view",mapOf("page_name" to page,"page_variant" to variant,"source" to source))
    kotlinx.coroutines.awaitCancellation()
+  }
+ }
+}
+
+@Composable
+private fun <T> DramaAutoPaging(page:DramaPageController<T>,state:LazyListState,active:Boolean,lastVisible:(androidx.compose.foundation.lazy.LazyListLayoutInfo)->Int) {
+ val lifecycle=LocalLifecycleOwner.current.lifecycle
+ val gate=remember(page){LivePagingGate()}
+ val latestVisible by rememberUpdatedState(lastVisible)
+ LaunchedEffect(page,state,active,page.items.size,page.tailIdentity,page.refreshRevision,page.loading,page.failed,page.hasMore,lifecycle) {
+  if(!active)return@LaunchedEffect
+  lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+   snapshotFlow{latestVisible(state.layoutInfo)}.collect{last ->
+    if(gate.claim(page.refreshRevision,page.items.size,page.tailIdentity,last,page.loading,page.failed,page.hasMore,true))page.more()
+   }
   }
  }
 }
