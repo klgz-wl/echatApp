@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Run two deliberate regressions in a disposable clone; never edit the working checkout."""
+"""Run deliberate regressions in a disposable clone; never edit the working checkout."""
 from pathlib import Path
 import os, shutil, subprocess, tempfile, xml.etree.ElementTree as ET
 
 root = Path(__file__).resolve().parent.parent
 mutations = [
+    ('preparation', 'core/src/main/java/yumo/achat/core/payment/PaymentStorage.kt',
+     'PaymentStage.OFFICIAL_READY -> initialized?.channelType == "official" &&',
+     'PaymentStage.OFFICIAL_READY -> false && initialized?.channelType == "official" &&',
+     ':core:testDebugUnitTest', '*OfficialPreparationEvidenceTest',
+     'core/build/test-results/testDebugUnitTest'),
     ('replacement', 'core/src/main/java/yumo/achat/core/payment/PaymentStorage.kt',
      '!state.busy && !state.storageFailed && state.record?.canReleaseUnconfirmedSelection(state.checkoutVisible) == true',
      'false', ':core:testDebugUnitTest', '*PaymentUnconfirmedReplacementTest',

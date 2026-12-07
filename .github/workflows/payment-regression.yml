@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: payment-${{ github.event.pull_request.number || github.ref }}
+  group: payment-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
   local:
@@ -20,6 +20,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
@@ -49,6 +50,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools

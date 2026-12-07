@@ -6,12 +6,35 @@ import org.junit.Test
 import yumo.achat.core.billing.*
 
 class OfficialPreparationEvidenceTest {
+ @Test fun provenConnectionFailureCanSwitchAmountWithoutReusingOriginalOrder()=runBlocking {
+  val f=PaymentEngineTest.Fixture();f.login();f.api.official=true
+  val engine=f.engine();engine.buy("coins","store");val original=engine.state.value.record!!
+  engine.claimOfficial(original.key);engine.officialPreparationNotLaunched(original.key,"BILLING_INITIALIZATION",3)
+  assertTrue(allowsUnconfirmedPaymentReplacement(engine.state.value))
+  engine.buy("other","store")
+  assertEquals(2,f.orders);assertEquals("other",engine.state.value.record!!.productId)
+  assertNotEquals(original.key,engine.state.value.record!!.key)
+  val old=f.store.records.single{it.key==original.key}
+  assertTrue(old.selectionReleased);assertFalse(old.officialUserCancelled)
+ }
+ @Test fun coldStartReleasesProvenNoLaunchButNotAcceptedReadyDiagnostic()=runBlocking {
+  for(accepted in listOf(false,true)){
+   val f=PaymentEngineTest.Fixture();f.login();f.api.official=true
+   val engine=f.engine();engine.buy("coins","store");val key=engine.state.value.record!!.key
+   engine.claimOfficial(key);engine.officialPreparationNotLaunched(key,"BILLING_INITIALIZATION",3)
+   f.store.records=f.store.records.map{it.copy(officialSdkLaunchAccepted=accepted)}
+   val restored=f.engine();restored.restore()
+   assertEquals(!accepted,f.store.records.single().selectionReleased)
+   if(!accepted)assertNull(restored.state.value.record) else assertNotNull(restored.state.value.record)
+  }
+ }
  @Test fun initializationProductAndRejectedLaunchPreserveOriginalReadyWithoutFalsePaymentUnknown()=runBlocking {
   for((stage,code) in listOf("BILLING_INITIALIZATION" to 3,"PRODUCT_QUERY" to 4,"ORDER_CREATION" to null,"PURCHASE" to 3,"NO_ATTEMPT" to null)){
    val f=PaymentEngineTest.Fixture();f.login();f.api.official=true;val engine=f.engine();engine.buy("coins","store");val key=engine.state.value.record!!.key;engine.claimOfficial(key)
    engine.officialPreparationNotLaunched(key,stage,code)
    val record=engine.state.value.record!!
    assertEquals(key,record.key);assertEquals(PaymentStage.OFFICIAL_READY,record.stage)
+   assertTrue(record.canReleaseUnconfirmedSelection())
    assertTrue(record.officialLaunchRequiresUserAction);assertFalse(record.officialResultUnconfirmed);assertFalse(record.officialCheckoutReleased);assertFalse(record.officialUserCancelled)
    assertEquals(stage,record.officialPreparationStage);assertEquals(code,record.officialPreparationCode);assertNull(engine.claimOfficial(key))
   }

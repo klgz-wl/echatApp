@@ -7,6 +7,16 @@ import yumo.achat.core.billing.CoinPurchaseState
 import yumo.achat.core.billing.CoinPurchaseStatus
 
 class PurchaseFlowTest {
+    @Test fun actualStoreEvidenceOverridesReplaceableReadyOrUnknownError() {
+        for(stage in listOf(PaymentStage.OFFICIAL_READY,PaymentStage.UNCERTAIN)) {
+            val record=PaymentRecord("k","user","coins","main",orderId="order",productType="diamond",
+                initialized=InitializedPayment("order","official","google_play","sdk"),stage=stage,
+                officialLaunchRequiresUserAction=true,officialResultUnconfirmed=true,error="official_preparation_failed")
+            val state=PaymentViewState("epoch",record)
+            assertTrue(blocksTopUpPurchase(CoinPurchaseState("epoch",CoinPurchaseStatus.PENDING,orderId="order"),state,"user"))
+            assertTrue(blocksTopUpPurchase(CoinPurchaseState("epoch",CoinPurchaseStatus.AWAITING_FULFILLMENT,storePurchaseConfirmed=true,orderId="order"),state,"user"))
+        }
+    }
     @Test fun `accepted purchase stays locked until backend confirms terminal failure`() {
         val purchase = CoinPurchaseState("epoch", CoinPurchaseStatus.AWAITING_FULFILLMENT)
         val record = PaymentRecord("key", "user", "pack", "main", orderId = "order",
@@ -26,7 +36,7 @@ class PurchaseFlowTest {
             stage = PaymentStage.UNCERTAIN, error = "verification_failed")
         val payment = PaymentViewState(epoch = "epoch", record = record)
         val pending = CoinPurchaseState(epoch = "epoch", status = CoinPurchaseStatus.PENDING)
-        assertFalse(blocksTopUpPurchase(pending, payment, "user"))
+        assertTrue(blocksTopUpPurchase(pending, payment, "user"))
         assertTrue(blocksTopUpPurchase(pending.copy(status = CoinPurchaseStatus.AWAITING_FULFILLMENT), payment, "user"))
         assertTrue(blocksTopUpPurchase(pending, payment.copy(record = record.copy(error = null)), "user"))
         assertTrue(blocksTopUpPurchase(CoinPurchaseState("epoch", CoinPurchaseStatus.BUSY), payment, "user"))

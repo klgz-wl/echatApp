@@ -14,9 +14,10 @@ import javax.inject.Singleton
 
 enum class RechargeNotificationRoute { LegacyFirst, Handled, Unknown }
 
-/** A visible error on the current official order releases a stale Play pending UI lock. */
+/** Real store evidence wins; only an exact unconfirmed original order may release a stale UI lock. */
 fun blocksTopUpPurchase(purchase: CoinPurchaseState, payment: PaymentViewState, userId: String?): Boolean {
-    if (purchase.status == CoinPurchaseStatus.BUSY) return true
+    if (purchase.status in setOf(CoinPurchaseStatus.BUSY, CoinPurchaseStatus.PENDING) ||
+        (purchase.status == CoinPurchaseStatus.AWAITING_FULFILLMENT && purchase.storePurchaseConfirmed)) return true
     if (payment.record?.locallyReleased == true && purchase.epoch == payment.epoch && payment.record.userId == userId) return false
     if (allowsUnconfirmedPaymentReplacement(payment) && purchase.epoch==payment.epoch && payment.record?.userId==userId &&
         !purchase.storePurchaseConfirmed && purchase.orderId != null && purchase.orderId == payment.record?.orderId &&

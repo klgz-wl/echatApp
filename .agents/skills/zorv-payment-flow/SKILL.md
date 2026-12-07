@@ -35,3 +35,24 @@ description: Diagnose or change Zorv diamond checkout, Play purchase evidence, b
 - Preserve historical pre-selectionReleased JSON compatibility, unknown/cold-start replacement, late old success isolation, real Play PENDING/PURCHASED guards and typed error codes across full recharge/live sheet/subscription. Mutation checks must prove selected regressions fail when replacement or error-code preservation is removed, and always restore source.
 - Build evidence includes Git SHA, dirty flag, variant, package/version, UTC build time and APK SHA-256. Build identity is excluded from business/attribution version contracts. Do not infer code identity from versionName or installation time.
 - Main requires successful regression status and a PR; preserve unrelated branch protection settings and report unavailable permissions/plan restrictions honestly. CI artifacts and remote execution are accepted only after an actual successful hosted run.
+
+- Format a recovered-order base message with its diagnostic before appending a separate amount/product summary. Never normalize the combined multiline block: that moves the code away from the relevant message. Keep both warning and original-order summary visible in UI regressions.
+
+## Proven Play preparation failure
+- OFFICIAL_READY + official_preparation_failed + officialLaunchRequiresUserAction + no SDK acceptance, no openedAt and no pending/receipt evidence proves checkout did not open. Such orders may release selection and start a new amount, including cold restore, while retaining original-order reconciliation records. A connection/product diagnostic alone on a historical accepted order is not that proof. Same-amount explicit retry may resume the original ready order. Cover Billing initialization code 3, product lookup and rejected launch; do not fake cancellation.
+
+## Cold restore normalization and read-only query stability
+- Confirmed regression: historical CREATING was classified for release before normalization to UNCERTAIN/order_unknown, leaving the first cold restore locked. Normalize current-owner diamond CREATING first, then persist release eligibility in that same restore pass; never erase original request/order identity or infer a store cancellation.
+- Confirmed regression: a read-only status transport failure changed a reliably unlaunched official READY record into UNCERTAIN/network_error, re-locking amount choice. Preserve original READY preparation evidence when requires-user-action, no SDK acceptance, no pending proof and no opened timestamp establish no launch. Authoritative paid/fulfilled and access-denied responses retain priority; accepted/PENDING/PURCHASED records never borrow this protection to become replaceable.
+- Regression checks must exercise first restore of old CREATING with/without create-started, READY preparation failure followed by read-only network failure, fresh new purchase identity, and accepted/pending/paid counterexamples.
+
+- Amount selection eligibility includes restored official READY that requires explicit action and has neither SDK acceptance nor an opened timestamp, even without an error string. Current Coin BUSY/PENDING or real purchased-awaiting evidence takes precedence over replaceable UI state; an error cannot release real payment evidence.
+- Under the user's unknown-diamond replacement policy, a dismissed/expired third-party checkout may detach from selection while retaining original-order reconciliation. Never release a visible checkout or an awaiting-fulfillment record. Unknown historical official CLOSED still requires original-order evidence; do not infer cancellation from closing a browser.
+
+- Initialization failures before any checkout exists (initialized=null, no SDK acceptance/openedAt, typed initialize_failed/network_error/payment_channel_unavailable) can release selection. Auth failures remain a separate recovery path. Diagnostic labels must stay distinct; changing an amount cannot bypass authentication or actual store evidence.
+
+- A follow-up status check after initialize-not-possible cannot invent an SDK launch when initialized is still null. Preserve INITIALIZING plus its typed preparation error for pending/transport outcomes; authoritative paid/terminal/forbidden results retain their normal precedence.
+
+## Historical official timeout migration
+- A historical official TIMED_OUT record is an unknown callback result, not evidence of Play cancellation. Loading must normalize it to UNCERTAIN with officialResultUnconfirmed=true and payment_unconfirmed when no actual officialPurchasePending evidence exists, so the first cold restore can detach selection under the replacement policy.
+- Actual pending receipts retain pending protection through migration. Preserve original request/order and SDK evidence; detached known orders reconcile read-only, credit/revenue once on authoritative fulfillment and never replace a newer foreground order.

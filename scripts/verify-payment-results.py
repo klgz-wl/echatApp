@@ -7,10 +7,11 @@ required = {
     'core/build/test-results/testDebugUnitTest': [
         'PaymentUnconfirmedReplacementTest', 'PaymentLegacyUpgradeRegressionTest',
         'PaymentOfficialReceiptTest', 'PaymentOfficialCancellationTest', 'SubscriptionCheckoutActionTest',
+        'OfficialPreparationEvidenceTest', 'PaymentSelectionRecoveryRegressionTest', 'PurchaseFlowTest',
     ],
     'app/build/test-results/testDevDebugUnitTest': [
         'CorePaymentPresentationTest', 'TopUpOperationBusyTest', 'TopUpFailureDiagnosticTest',
-        'TopUpReleasedOrderPresentationTest',
+        'TopUpReleasedOrderPresentationTest', 'PlayPreparationPresentationTest',
     ],
 }
 for directory, classes in required.items():

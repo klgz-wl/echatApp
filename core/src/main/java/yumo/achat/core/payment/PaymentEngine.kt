@@ -71,7 +71,9 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             if (record.stage == PaymentStage.INITIALIZING && record.initialized == null &&
                 record.orderId != null && record.error == "payment_order_forbidden") record.copy(stage = PaymentStage.ACCESS_DENIED)
             else if (record.stage == PaymentStage.TIMED_OUT && record.initialized?.channelType == "official") {
-                record.copy(stage = PaymentStage.UNCERTAIN, error = null)
+                record.copy(stage = PaymentStage.UNCERTAIN,
+                    officialResultUnconfirmed = !record.officialPurchasePending,
+                    error = if (record.officialPurchasePending) null else "payment_unconfirmed")
             }
             else record
         }
@@ -161,9 +163,15 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
         guarded { session ->
             // Cold restoration must not rebind an unknown checkout to the new purchase UI.
             val detached = records.map { record ->
-                if (record.userId == session.userId && record.canReleaseUnconfirmedSelection())
-                    record.copy(selectionReleased = true)
-                else record
+                if (record.userId != session.userId) record
+                else {
+                    // A persisted create is no longer an executing create after cold start.
+                    // Normalize before release classification so the first restore is sufficient.
+                    val restored = if (record.productType == "diamond" && record.stage == PaymentStage.CREATING)
+                        record.copy(stage = PaymentStage.UNCERTAIN, error = "order_unknown") else record
+                    if (restored.canReleaseUnconfirmedSelection()) restored.copy(selectionReleased = true)
+                    else restored
+                }
             }
             if (detached != records) {
                 storage.write(detached)
@@ -448,7 +456,7 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             save(record.copy(stage = stage, error = error), session, false)
             notifyFailure(session)
             event(record, "link_error", error)
-            if ((failure as? PaymentFailure.Http)?.cannotInitialize == true) query(record.copy(error = error), session, false)
+            if ((failure as? PaymentFailure.Http)?.cannotInitialize == true) query(record.copy(error = error), session, false, preserveUnlaunchedState = true)
         }
     }
     private suspend fun resume(record: PaymentRecord, session: Session) {
@@ -574,6 +582,8 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
                 response.status == "paid" -> record.copy(stage = PaymentStage.AWAITING_FULFILLMENT, error = null, retryAction = null)
                 response.status == "pending" -> record.copy(
                     stage = when {
+                        preserveUnlaunchedState && record.stage == PaymentStage.INITIALIZING &&
+                            record.initialized == null && !record.officialSdkLaunchAccepted && record.openedAt == null -> record.stage
                         preserveUnlaunchedState && record.initialized?.channelType=="official" &&
                             record.stage in setOf(PaymentStage.CLOSED,PaymentStage.OFFICIAL_READY) -> record.stage
                         record.thirdParty -> PaymentStage.CHECKOUT
@@ -582,7 +592,8 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
                     },
                     officialLaunchRequiresUserAction=record.officialLaunchRequiresUserAction ||
                         (preserveUnlaunchedState && record.stage==PaymentStage.OFFICIAL_READY),
-                    error = if (record.officialResultUnconfirmed) "payment_unconfirmed" else response.safeFailureReason,
+                    error = if (preserveUnlaunchedState && record.stage == PaymentStage.INITIALIZING && record.initialized == null)
+                        record.error else if (record.officialResultUnconfirmed) "payment_unconfirmed" else response.safeFailureReason,
                     retryAction = response.safeRetryAction,
                 )
                 else -> record.copy(stage = PaymentStage.UNCERTAIN, error = "verification_failed")
@@ -593,6 +604,13 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             next = if (record.locallyReleased || record.stage == PaymentStage.AWAITING_FULFILLMENT) record
             else if ((failure as? PaymentFailure.Http)?.status == 403)
                 record.copy(stage = PaymentStage.ACCESS_DENIED, error = "payment_order_forbidden")
+            else if (preserveUnlaunchedState && record.stage == PaymentStage.INITIALIZING && record.initialized == null &&
+                !record.officialSdkLaunchAccepted && record.openedAt == null)
+                record.copy(error = safeError(failure, record.error ?: "initialize_failed"))
+            else if (preserveUnlaunchedState && record.initialized?.channelType == "official" &&
+                record.stage == PaymentStage.OFFICIAL_READY && record.officialLaunchRequiresUserAction &&
+                !record.officialSdkLaunchAccepted && !record.officialPurchasePending && record.openedAt == null)
+                record // A failed status lookup cannot manufacture checkout-launch evidence.
             else record.copy(stage = if (record.thirdParty) record.stage else PaymentStage.UNCERTAIN,
                 error = safeError(failure, "verification_failed"))
         }

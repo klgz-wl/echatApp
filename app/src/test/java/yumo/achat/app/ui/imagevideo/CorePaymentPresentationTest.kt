@@ -19,7 +19,7 @@ class CorePaymentPresentationTest {
         assertTrue(presentation.canStartPurchase)
         assertTrue(presentation.canRetry)
         assertFalse(shouldAdoptPaymentProduct("different-key", state, locked = false))
-        assertFalse(locksTopUpProductSelection(state,
+        assertTrue(locksTopUpProductSelection(state,
             yumo.achat.core.billing.CoinPurchaseState("epoch", yumo.achat.core.billing.CoinPurchaseStatus.BUSY), "user"))
         val pending = state.copy(record = record.copy(officialPurchasePending = true))
         assertTrue(locksTopUpProductSelection(pending,

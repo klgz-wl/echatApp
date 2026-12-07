@@ -5,6 +5,25 @@ import yumo.achat.app.R
 import yumo.achat.core.billing.*
 import yumo.achat.core.payment.*
 class PlayPreparationPresentationTest {
+ @Test fun realPlayPendingCannotBeBypassedByReadyConnectionError() {
+  val record=yumo.achat.core.payment.PaymentRecord("old","user","coins","main",orderId="order",productType="diamond",
+   initialized=yumo.achat.core.payment.InitializedPayment("order","official","google_play","sdk"),
+   stage=yumo.achat.core.payment.PaymentStage.OFFICIAL_READY,error="official_preparation_failed",officialLaunchRequiresUserAction=true)
+  val state=yumo.achat.core.payment.PaymentViewState("e",record)
+  org.junit.Assert.assertTrue(locksTopUpProductSelection(state,CoinPurchaseState("e",CoinPurchaseStatus.PENDING,orderId="order"),"user"))
+ }
+ @Test fun connectionCodeThreeAllowsAmountSelectionAndKeepsRetryDiagnostic() {
+  val record=yumo.achat.core.payment.PaymentRecord("old","user","coins","main",orderId="order",productType="diamond",
+   initialized=yumo.achat.core.payment.InitializedPayment("order","official","google_play","sdk"),
+   stage=yumo.achat.core.payment.PaymentStage.OFFICIAL_READY,error="official_preparation_failed",
+   officialLaunchRequiresUserAction=true,officialPreparationStage="BILLING_INITIALIZATION",officialPreparationCode=3)
+  val state=yumo.achat.core.payment.PaymentViewState("e",record)
+  org.junit.Assert.assertFalse(locksTopUpProductSelection(state,CoinPurchaseState(),"user"))
+  org.junit.Assert.assertFalse(topUpOperationBusy(false,false,state,CoinPurchaseState(),yumo.achat.core.auth.Session("t","r","user","e"),true))
+  val checkout=state.toTopUpCheckoutState(CoinPurchaseState()) as TopUpCheckoutState.Failed
+  org.junit.Assert.assertEquals(listOf(3),checkout.messageArgs)
+  org.junit.Assert.assertNull(visibleTopUpPaymentState(state,"other").record)
+ }
  @Test fun stageAndSafeNumberHavePriorityOverOldUnconfirmedMessage(){
   val record=ready().copy(stage=PaymentStage.UNCERTAIN,error="payment_unconfirmed",officialResultUnconfirmed=true,
    officialPreparationStage="BILLING_INITIALIZATION",officialPreparationCode=-1)
