@@ -60,7 +60,7 @@ internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRech
     LiveRoomScreen(
         LiveRoomUi(state.name,state.avatarUrl,state.audience,state.privateActive,
             state.media!=null,state.elapsedSeconds,state.muted,
-            state.messages.map{LiveMessageUi(it.id,it.name,it.text,gift=it.gift,giftIcon=it.giftIcon)},state.busy,visibleError,state.commentSentSerial,state.lastSentComment),
+            state.messages.map{LiveMessageUi(it.id,it.name,it.text,own=it.own,gift=it.gift,giftIcon=it.giftIcon)},state.busy,visibleError,state.commentSentSerial,state.lastSentComment),
         onClose=::closeRoom,onMute=controller::toggleMute,onReport={if(!showReport){reportEvent("report_open");showReport=true}},
         onTip={controller.openGifts(false)},
         onPrivate={controller.openQuote(availableBalance)},onActions={controller.openGifts(true)},

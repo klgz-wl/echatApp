@@ -18,7 +18,7 @@ import java.util.UUID
 
 internal enum class LiveRoomPhase { LOADING, PUBLIC, QUOTE, CONFIRMING, WAITING_FUNDS, SWITCHING, PRIVATE, ENDING, ENDED, ERROR }
 internal data class LiveMediaTarget(val url:String,val version:Long,val instanceId:String?=null,val deadline:Long=Long.MAX_VALUE,val assetId:String="",val startDeadline:Long=Long.MAX_VALUE,val blurSwitch:Boolean=false,val startPositionMillis:Long=0,val clipSource:String="routine")
-internal data class LiveChatMessage(val id:String,val name:String,val text:String,val gift:Boolean=false,val giftId:String?=null,val giftScope:String?=null,val giftIcon:String?=null)
+internal data class LiveChatMessage(val id:String,val name:String,val text:String,val gift:Boolean=false,val giftId:String?=null,val giftScope:String?=null,val giftIcon:String?=null,val own:Boolean=false,val messageId:String?=null)
 internal data class LiveGiftRow(val id:String,val name:String,val price:Long,val scope:String,val icon:String?)
 internal data class LiveQuoteState(val id:String,val minutePrice:Long,val initialMinutes:Int,val total:Long,val expiresAt:String)
 internal data class LiveRoomState(
@@ -182,7 +182,10 @@ internal class LiveRoomController(
    for(i in 0 until events.length()){val e=events.getJSONObject(i);require(e.getString("room_id")==roomId&&e.getInt("payload_version")==1);require(e.getLong("seq")>previous&&e.getLong("seq")<=next);val payload=e.optJSONObject("payload")?:continue;val session=payload.optString("session_id");if(state.privateActive&&session!=state.sessionId)continue;if(!state.privateActive&&session.isNotBlank())continue
     val kind=e.optString("kind");if(kind=="private_ended"&&session==state.sessionId){requestPrivateStop();return}
     if(kind=="gift_play"&&e.optString("audience")=="owner"&&session==state.sessionId){val event=e.getString("event_id");pendingGiftEvents[event]=payload;if(event in requestedGifts)playGift(event,payload)}
-    val text=payload.optString("text").ifBlank{payload.optString("gift_name")};if(text.isNotBlank()){val id=e.getString("event_id");if(messages.none{it.id==id})messages+=LiveChatMessage(id,payload.optString(if(kind=="gift_notice")"sender_display_name" else "name").trim().ifBlank{payload.optString("nickname").trim()},text,gift=kind=="gift_notice",giftId=payload.optString("gift_id").takeIf{kind=="gift_notice"&&it.isNotBlank()},giftScope=if(kind=="gift_notice")if(session.isBlank())"public"else"private" else null,giftIcon=if(kind=="gift_notice")giftIcons[(if(session.isBlank())"public"else"private") to payload.optString("gift_id")]else null)}
+    val eventId=e.getString("event_id");val messageId=payload.optString("message_id").takeIf{it.isNotBlank()}
+    if(messages.any{it.id==eventId||(messageId!=null&&it.messageId==messageId)})continue
+    if(state.privateActive)continue
+    val text=payload.optString("text").ifBlank{payload.optString("gift_name")};if(text.isNotBlank()){val id=e.getString("event_id");if(messages.none{it.id==id})messages+=LiveChatMessage(id,payload.optString(if(kind=="gift_notice")"sender_display_name" else "name").trim().ifBlank{payload.optString("nickname").trim()},text,messageId=messageId,gift=kind=="gift_notice",giftId=payload.optString("gift_id").takeIf{kind=="gift_notice"&&it.isNotBlank()},giftScope=if(kind=="gift_notice")if(session.isBlank())"public"else"private" else null,giftIcon=if(kind=="gift_notice")giftIcons[(if(session.isBlank())"public"else"private") to payload.optString("gift_id")]else null)}
    };cursor=next;state=state.copy(messages=messages.takeLast(100),audience=data.optJSONObject("audience")?.optLong("display_count")?:state.audience)
   }while(events.length()==100)
  }
@@ -344,7 +347,7 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
   val acceptedIntent=LiveParsers.intent(data)
   privateResult(acceptedIntent.status,extra=buildMap{if(data.has("shortfall"))put("shortfall",acceptedIntent.shortfall);acceptedIntent.session?.let{put("live_session_id",it.id);put("room_mode","private")}})
   intentId=data.getString("intent_id");store.save("$opPrefix:intent",intentId!!)
-  when(data.getString("status")){"waiting_funds"->state=state.copy(phase=LiveRoomPhase.WAITING_FUNDS,requiresRecharge=privatePageAuthorized);"completed"->{val session=data.getJSONObject("session");if(mode!=privateMode||!privatePageAuthorized||!valid()){finishLiveClosure(gateway,store,opPrefix,session.getString("id"),JSONArray(),analytics,analyticsProperties());return};applySession(session);confirmBody=null;store.remove("$opPrefix:confirm");state=state.copy(quote=null,requiresRecharge=false);if(!state.privateActive){state=state.copy(phase=LiveRoomPhase.SWITCHING);delay(2000);if(valid()&&privatePageAuthorized&&privateMode==mode&&state.sessionId==session.getString("id")){publicModeReset();publicBookmark=routineIndex;activeSince=elapsedMillis();startedEntries=JSONArray();started.clear();routines=session.getJSONArray("routine_assets");routineIndex=0;state=state.copy(privateActive=true,phase=LiveRoomPhase.PRIVATE,media=null,elapsedSeconds=0);nextRoutine()}}};"cancelled","expired"->{confirmBody=null;state=state.copy(phase=LiveRoomPhase.PUBLIC,requiresRecharge=false);store.remove("$opPrefix:confirm")};else->error("Invalid intent status")}
+  when(data.getString("status")){"waiting_funds"->state=state.copy(phase=LiveRoomPhase.WAITING_FUNDS,requiresRecharge=privatePageAuthorized);"completed"->{val session=data.getJSONObject("session");if(mode!=privateMode||!privatePageAuthorized||!valid()){finishLiveClosure(gateway,store,opPrefix,session.getString("id"),JSONArray(),analytics,analyticsProperties());return};applySession(session);confirmBody=null;store.remove("$opPrefix:confirm");state=state.copy(quote=null,requiresRecharge=false);if(!state.privateActive){state=state.copy(phase=LiveRoomPhase.SWITCHING);delay(2000);if(valid()&&privatePageAuthorized&&privateMode==mode&&state.sessionId==session.getString("id")){publicModeReset();publicBookmark=routineIndex;activeSince=elapsedMillis();startedEntries=JSONArray();started.clear();routines=session.getJSONArray("routine_assets");routineIndex=0;state=state.copy(privateActive=true,phase=LiveRoomPhase.PRIVATE,messages=emptyList(),media=null,elapsedSeconds=0);nextRoutine()}}};"cancelled","expired"->{confirmBody=null;state=state.copy(phase=LiveRoomPhase.PUBLIC,requiresRecharge=false);store.remove("$opPrefix:confirm")};else->error("Invalid intent status")}
  }
  private fun publicModeReset(){privateMode++}
  private fun applySession(data:JSONObject){val parsed=LiveParsers.session(data);require(parsed.status=="active");clock(data);val id=data.getString("id");require(state.sessionId==null||state.sessionId==id);sessionDeadline=liveDeadline(elapsedMillis(),data.getString("server_time"),data.getString("paid_until"));store.save("$opPrefix:session",id);state=state.copy(sessionId=id)}
@@ -417,7 +420,10 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
   val data=try{req("POST","/visual-live/visits/${path(state.visitId!!)}/messages",body).also{require(it.getString("message_id").isNotBlank())}}
    catch(c:CancellationException){throw c}catch(e:Exception){roomEvent("live_comment_result",props+mapOf("status" to "unknown"),context=eventContext);throw e}
   roomEvent("live_comment_result",props+mapOf("status" to "accepted"),"live_comment:$digest:accepted",eventContext)
-  store.remove(key);state=state.copy(commentSentSerial=state.commentSentSerial+1,lastSentComment=body.getString("text"));snapshot()
+  val messageId=data.getString("message_id");val eventId=data.optString("event_id").takeIf{it.isNotBlank()}?:messageId
+  val ownMessage=LiveChatMessage(eventId,"",body.getString("text"),own=true,messageId=messageId)
+  val messages=state.messages.filterNot{it.id==eventId||it.messageId==messageId}+ownMessage
+  store.remove(key);state=state.copy(messages=messages.takeLast(100),commentSentSerial=state.commentSentSerial+1,lastSentComment=body.getString("text"));snapshot()
  }}
  private fun routineCacheKey(asset:JSONObject)="$routineRevision:${LiveParsers.string(asset,"asset_version_id")}"
  private fun preparePublicWindow(){
@@ -520,7 +526,7 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
     catch(c:CancellationException){throw c}catch(e:Exception){throw e}}
    if(privateMode==mode&&state.sessionId==id){
     confirmationAttempted=false;confirmBody=null
-    state=state.copy(privateActive=false,sessionId=null,elapsedSeconds=0,phase=LiveRoomPhase.ENDED)
+    state=state.copy(privateActive=false,sessionId=null,messages=emptyList(),elapsedSeconds=0,phase=LiveRoomPhase.ENDED)
     routines=publicRoutines;routineIndex=publicBookmark
     if(valid())scope.launch{delay(2000);if(privateMode==mode&&state.phase==LiveRoomPhase.ENDED)completeEnd()}
    }

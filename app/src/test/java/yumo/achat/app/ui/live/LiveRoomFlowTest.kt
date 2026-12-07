@@ -52,6 +52,27 @@ class LiveRoomFlowTest {
   private fun session()=JSONObject().put("id","session").put("status","active").put("minute_price",5).put("initial_minutes",3).put("server_time","2026-11-27T00:00:00Z").put("paid_until","2026-11-27T00:03:00Z").put("routine_assets",JSONArray().put(asset(true)))
  }
  private fun controller(backend:Backend,scope:CoroutineScope)=LiveRoomController(backend,scope,MemoryLiveOperationStore(),"persona","Name",null,elapsedMillis={100L})
+ @Test fun privateRoomOnlyShowsAcceptedOwnCommentsAndDeduplicatesEcho()=runBlocking {
+  val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+  try {
+   val backend=Backend()
+   fun event(id:String,seq:Int,session:String="",messageId:String=id)=JSONObject().put("event_id",id).put("room_id","room").put("seq",seq).put("payload_version",1).put("kind","comment").put("payload",JSONObject().put("message_id",messageId).put("session_id",session).put("name","Other").put("text","Hello"))
+   backend.commentEvents=JSONArray().put(event("public",1))
+   val room=controller(backend,scope);room.enter();delay(20)
+   assertEquals(1,room.state.messages.size)
+   room.openQuote();delay(20);room.confirmPrivate();delay(2100)
+   assertTrue(room.state.privateActive)
+   assertTrue(room.state.messages.isEmpty())
+   backend.messageFailure=true;room.sendComment("Mine");delay(20)
+   assertTrue(room.state.messages.isEmpty())
+   backend.messageFailure=false;room.sendComment("Mine");delay(20)
+   assertEquals(listOf("Mine"),room.state.messages.map{it.text})
+   backend.snapshotFailure=false
+   backend.commentEvents.put(event("other",2,"session")).put(event("echo",3,"session","sent-1"))
+   room.retry();delay(50)
+   assertEquals(listOf("Mine"),room.state.messages.map{it.text})
+  }finally{scope.cancel()}
+ }
  @Test fun commentsUseProtocolSenderNameAndGiftsUseSenderDisplayName()=runBlocking {
   val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
   try {
