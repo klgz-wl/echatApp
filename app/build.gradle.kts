@@ -1,3 +1,4 @@
+import java.time.Instant
 import java.security.MessageDigest
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -89,6 +90,11 @@ fun configurationFingerprint(config: Properties): String {
         .joinToString("") { "%02x".format(it) }
 }
 
+// Keep source identity separate from the business/attribution version contract.
+val sourceRevision = providers.exec { commandLine("git", "rev-parse", "HEAD") }.standardOutput.asText.get().trim()
+val sourceDirty = providers.exec { commandLine("git", "status", "--porcelain", "--untracked-files=normal") }.standardOutput.asText.get().isNotBlank()
+val buildTimestampUtc = providers.environmentVariable("BUILD_TIMESTAMP_UTC").orElse(Instant.now().toString()).get()
+
 android {
     namespace = common.getProperty("app.namespace")
     compileSdk = common.getProperty("sdk.compile").toInt()
@@ -101,6 +107,12 @@ android {
         versionName = common.getProperty("app.version.name")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "SOURCE_REVISION", quoted(sourceRevision))
+        buildConfigField("boolean", "SOURCE_DIRTY", sourceDirty.toString())
+        buildConfigField("String", "BUILD_TIMESTAMP_UTC", quoted(buildTimestampUtc))
+        resValue("string", "build_source_revision", sourceRevision)
+        resValue("string", "build_source_dirty", sourceDirty.toString())
+        resValue("string", "build_timestamp_utc", buildTimestampUtc)
         buildConfigField("String", "ACHAT_API_BASE_URL", "\"https://test.appjoly.com\"")
         buildConfigField("String", "ACHAT_WS_URL", "\"wss://test.appjoly.com/connection/websocket\"")
         buildConfigField("String", "ACHAT_CLIENT_VERSION", quoted(common.getProperty("app.version.name")))

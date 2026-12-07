@@ -102,10 +102,15 @@ fun PaymentRecord.canReleaseUnconfirmedSelection(checkoutVisible: Boolean = fals
     if (productType != "diamond" || !unresolved || officialPurchasePending ||
         stage == PaymentStage.AWAITING_FULFILLMENT || recoveryRequired || checkoutVisible) return false
     return when (stage) {
+        PaymentStage.OFFICIAL_READY -> initialized?.channelType == "official" &&
+            officialLaunchRequiresUserAction &&
+            !officialSdkLaunchAccepted && openedAt == null
         PaymentStage.UNCERTAIN -> officialResultUnconfirmed ||
             error in setOf("order_unknown", "verification_failed", "payment_unconfirmed")
-        PaymentStage.INITIALIZING -> error == "initialize_failed"
+        PaymentStage.INITIALIZING -> initialized == null && openedAt == null && !officialSdkLaunchAccepted &&
+            error in setOf("initialize_failed", "network_error", "payment_channel_unavailable")
         PaymentStage.CHECKOUT -> thirdParty && openedAt != null
+        PaymentStage.CLOSED, PaymentStage.TIMED_OUT -> thirdParty
         else -> false
     }
 }

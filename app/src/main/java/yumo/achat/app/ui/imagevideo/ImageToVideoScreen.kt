@@ -4665,9 +4665,9 @@ private fun TopUpPurchaseStatus(state: TopUpPurchaseState, checkoutState: TopUpC
         is TopUpCheckoutState.Succeeded -> TopUpInlineStatus(stringResource(R.string.top_up_payment_success), AchatCyan)
         is TopUpCheckoutState.Failed -> TopUpInlineStatus(
             if (checkoutState.recoverySummary != null) diagnosticString(
-                (checkoutState.messageRes?.let { stringResource(it,*checkoutState.messageArgs.toTypedArray()) } ?: checkoutState.message) +
-                    "\n${checkoutState.recoverySummary}", topUpFailureDiagnosticCode(checkoutState.messageRes),
-            ) else diagnosticString(checkoutState.messageRes?.let { stringResource(it,*checkoutState.messageArgs.toTypedArray()) } ?: checkoutState.message,topUpFailureDiagnosticCode(checkoutState.messageRes)), AchatPink,
+                checkoutState.messageRes?.let { stringResource(it,*checkoutState.messageArgs.toTypedArray()) } ?: checkoutState.message,
+                topUpFailureDiagnosticCode(checkoutState.messageRes),
+            ) + "\n${checkoutState.recoverySummary}" else diagnosticString(checkoutState.messageRes?.let { stringResource(it,*checkoutState.messageArgs.toTypedArray()) } ?: checkoutState.message,topUpFailureDiagnosticCode(checkoutState.messageRes)), AchatPink,
         )
         TopUpCheckoutState.Cancelled -> TopUpInlineStatus(stringResource(R.string.top_up_payment_cancelled), AchatMuted)
         TopUpCheckoutState.UserCancelled -> TopUpInlineStatus(

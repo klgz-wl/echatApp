@@ -56,8 +56,8 @@ internal fun visibleTopUpPaymentState(state:PaymentViewState,selectedProductId:S
 
 internal fun locksTopUpProductSelection(state: PaymentViewState,
     purchase: yumo.achat.core.billing.CoinPurchaseState, userId: String?): Boolean =
-    !allowsUnconfirmedTopUpSelection(state) && (corePaymentPresentation(state).locksProductSelection ||
-        yumo.achat.core.payment.blocksTopUpPurchase(purchase, state, userId))
+    yumo.achat.core.payment.blocksTopUpPurchase(purchase, state, userId) ||
+        (!allowsUnconfirmedTopUpSelection(state) && corePaymentPresentation(state).locksProductSelection)
 
 internal fun corePaymentPresentation(state: PaymentViewState): CorePaymentPresentation {
     val record = state.record?.takeUnless { it.productType == "membership" }

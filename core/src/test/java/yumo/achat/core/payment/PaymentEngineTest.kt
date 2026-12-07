@@ -103,16 +103,27 @@ class PaymentEngineTest {
         assertTrue(engine.state.value.checkoutVisible)
     }
 
-    @Test fun `offline close survives restart and reopens same payable checkout`() = runBlocking {
+    @Test fun `offline close survives restart in ledger and fresh same amount uses new checkout`() = runBlocking {
         val f = Fixture(); f.login(); var engine = f.engine(); engine.buy("coins", "main")
-        val key = engine.state.value.record!!.key; engine.opened(key)
-        f.api.queryFailure = true; engine.close(key)
+        val old = engine.state.value.record!!; engine.opened(old.key)
+        f.api.queryFailure = true; engine.close(old.key)
         assertFalse(engine.state.value.checkoutVisible)
         assertTrue(engine.state.value.record!!.unresolved)
-        engine = f.engine(); engine.restore(); assertEquals(key, engine.state.value.record?.key)
+        engine = f.engine(); engine.restore()
+        assertNull(engine.state.value.record)
+        assertTrue(f.store.records.single().selectionReleased)
+        assertEquals(PaymentStage.CLOSED, f.store.records.single().stage)
         f.api.queryFailure = false; engine.buy("coins", "main")
-        assertEquals(1, f.orders); assertEquals(key, engine.state.value.record?.key)
+        val current = engine.state.value.record!!
+        assertEquals(2, f.orders)
+        assertNotEquals(old.key, current.key)
+        assertNotEquals(old.orderId, current.orderId)
         assertTrue(engine.state.value.checkoutVisible)
+        f.api.status = "paid"; f.api.fulfillment = "fulfilled"
+        engine.recharge(old.orderId); engine.recharge(old.orderId)
+        assertEquals(current.key, engine.state.value.record!!.key)
+        assertEquals(PaymentStage.SUCCESS, f.store.records.single { it.key == old.key }.stage)
+        assertEquals(1, f.tracker.events.count { it.name == "purchase_success" })
     }
 
     @Test fun `checkout query transport failure retains usable visible state`() = runBlocking {
@@ -158,10 +169,21 @@ class PaymentEngineTest {
 
         f.store.records = f.store.records.map { it.copy(stage = PaymentStage.TIMED_OUT) }
         engine = f.engine(); engine.restore()
-        assertTrue(shouldAutoPollPayment(engine.state.value.record))
+        assertNull(engine.state.value.record)
+        val historical = f.store.records.single { it.key == key }
+        assertTrue(historical.selectionReleased)
+        assertTrue(historical.officialResultUnconfirmed)
+        assertEquals(PaymentStage.UNCERTAIN, historical.stage)
+        assertEquals("payment_unconfirmed", historical.error)
+        engine.buy("other", "main")
+        val currentKey = engine.state.value.record!!.key
+        assertNotEquals(key, currentKey)
         f.api.status = "paid"; f.api.fulfillment = "fulfilled"
-        engine.poll(key)
-        assertEquals(PaymentStage.SUCCESS, engine.state.value.record?.stage)
+        assertTrue(engine.pollReleasedOrders())
+        assertEquals(PaymentStage.SUCCESS, f.store.records.single { it.key == key }.stage)
+        assertEquals(currentKey, engine.state.value.record!!.key)
+        assertFalse(engine.pollReleasedOrders())
+        assertEquals(1, f.tracker.events.count { it.name == "purchase_success" })
     }
 
     @Test fun `official accepted order is reused after status failure`() = runBlocking {
@@ -725,18 +747,29 @@ class PaymentEngineTest {
         assertEquals(secondKey, engine.state.value.record?.key)
         assertEquals(PaymentStage.CHECKOUT, engine.state.value.record?.stage)
     }
-    @Test fun `关闭后重启恢复旧订单且下次购买沿用原商品`() = runBlocking {
-        val f=Fixture(); f.login(); var engine=f.engine(); engine.buy("coins","main")
-        val key=engine.state.value.record!!.key; engine.opened(key)
-        f.api.queryFailure=true; engine.close(key)
-        assertEquals(PaymentStage.CLOSED,engine.state.value.record?.stage)
-        engine=f.engine(); engine.restore()
-        assertEquals(key, engine.state.value.record?.key)
-        f.api.queryFailure=false
-        engine.buy("other-coins","main")
-        assertEquals(1,f.orders)
-        assertEquals("coins",engine.state.value.record?.productId)
+    @Test fun `关闭后重启仅保留旧单对账且新金额独立建单`() = runBlocking {
+        val f = Fixture(); f.login(); var engine = f.engine(); engine.buy("coins", "main")
+        val old = engine.state.value.record!!; engine.opened(old.key)
+        f.api.queryFailure = true; engine.close(old.key)
+        assertEquals(PaymentStage.CLOSED, engine.state.value.record?.stage)
+        engine = f.engine(); engine.restore()
+        assertNull(engine.state.value.record)
+        assertTrue(f.store.records.single().selectionReleased)
+        assertEquals(old.orderId, f.store.records.single().orderId)
+        f.api.queryFailure = false
+        engine.buy("other-coins", "main")
+        val current = engine.state.value.record!!
+        assertEquals(2, f.orders)
+        assertEquals("other-coins", current.productId)
+        assertNotEquals(old.key, current.key)
+        assertNotEquals(old.orderId, current.orderId)
+        f.api.status = "paid"; f.api.fulfillment = "fulfilled"
+        engine.recharge(old.orderId); engine.recharge(old.orderId)
+        assertEquals(current.key, engine.state.value.record!!.key)
+        assertEquals(PaymentStage.SUCCESS, f.store.records.single { it.key == old.key }.stage)
+        assertEquals(1, f.tracker.events.count { it.name == "purchase_success" })
     }
+
     @Test fun `其他账号不能查询或确认旧订单`() = runBlocking {
         val f=Fixture();f.login();val engine=f.engine();engine.buy("coins","main");val key=engine.state.value.record!!.key
         f.login("other");engine.restore();engine.poll(key);engine.acknowledge(key)

@@ -154,19 +154,28 @@ class PaymentRecoveryTest {
         assertFalse(engine.state.value.checkoutVisible)
     }
 
-    @Test fun `local timeout survives restart and trusted late paid fulfills once`() = runBlocking {
+    @Test fun `local timeout survives restart in ledger and trusted late paid fulfills once behind new payment`() = runBlocking {
         val f = PaymentEngineTest.Fixture(); f.login(); var engine = f.engine()
-        engine.buy("coins", "manual"); val key = engine.state.value.record!!.key
-        f.now = engine.state.value.record!!.checkoutDeadline!!
-        engine.expireCheckout(key)
+        engine.buy("coins", "manual"); val old = engine.state.value.record!!
+        f.now = old.checkoutDeadline!!
+        engine.expireCheckout(old.key)
         assertEquals("timeout", engine.state.value.record?.error)
         engine = f.engine(); engine.restore()
-        assertEquals(key, engine.state.value.record?.key)
+        assertNull(engine.state.value.record)
+        assertTrue(f.store.records.single().selectionReleased)
+        assertEquals(PaymentStage.TIMED_OUT, f.store.records.single().stage)
+        assertEquals(old.orderId, f.store.records.single().orderId)
+        engine.buy("other-coins", "manual")
+        val current = engine.state.value.record!!
+        assertNotEquals(old.key, current.key)
+        assertNotEquals(old.orderId, current.orderId)
+        assertEquals("other-coins", current.productId)
         f.api.status = "paid"; f.api.fulfillment = "fulfilled"
-        engine.recharge("order-1"); engine.recharge("order-1")
-        assertEquals(PaymentStage.SUCCESS, engine.state.value.record?.stage)
+        engine.recharge(old.orderId); engine.recharge(old.orderId)
+        assertEquals(current.key, engine.state.value.record!!.key)
+        assertEquals(PaymentStage.SUCCESS, f.store.records.single { it.key == old.key }.stage)
         assertEquals(1, f.tracker.events.count { it.name == "purchase_success" })
-        assertEquals(1, f.orders)
+        assertEquals(2, f.orders)
     }
 
     @Test fun `page reload clears only recoverable network error`() = runBlocking {

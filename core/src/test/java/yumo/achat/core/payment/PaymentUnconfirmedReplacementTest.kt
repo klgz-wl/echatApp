@@ -3,6 +3,29 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 class PaymentUnconfirmedReplacementTest {
+ @Test fun initializationTransportOrChannelFailureBeforeCheckoutDoesNotLockAmount()=runBlocking {
+  for(failure in listOf(java.io.IOException("offline"),PaymentFailure.Http(503,"PAYMENT_CHANNEL_UNAVAILABLE"),PaymentFailure.Http(404,"ORDER_NOT_FOUND"))) {
+   val f=PaymentEngineTest.Fixture();f.login();f.api.initializeFailure=failure
+   val engine=f.engine();engine.buy("coins","main");val old=engine.state.value.record!!
+   assertEquals(PaymentStage.INITIALIZING,old.stage);assertNull(old.initialized)
+   assertTrue(allowsUnconfirmedPaymentReplacement(engine.state.value))
+   engine.buy("other","main");assertEquals(2,f.orders)
+   assertEquals("other",engine.state.value.record!!.productId)
+   assertTrue(f.store.records.single{it.key==old.key}.selectionReleased)
+  }
+ }
+ @Test fun dismissedThirdPartyCanSwitchAndRestoredReadyNeedsNoErrorString()=runBlocking {
+  for(stage in listOf(PaymentStage.CLOSED,PaymentStage.TIMED_OUT,PaymentStage.OFFICIAL_READY)) {
+   val f=PaymentEngineTest.Fixture();f.login();f.api.official=stage==PaymentStage.OFFICIAL_READY
+   val engine=f.engine();engine.buy("coins","main");val old=engine.state.value.record!!
+   f.store.records=f.store.records.map{it.copy(stage=stage,officialLaunchRequiresUserAction=stage==PaymentStage.OFFICIAL_READY)}
+   val restored=f.engine();restored.restore()
+   restored.buy("other","main")
+   assertEquals("stage=$stage",2,f.orders)
+   assertEquals("other",restored.state.value.record!!.productId)
+   assertTrue(f.store.records.single{it.key==old.key}.selectionReleased)
+  }
+ }
  @Test fun `different amount starts fresh order and late old success cannot replace it`()=runBlocking {
   val f=PaymentEngineTest.Fixture();f.login();f.api.official=true
   val engine=f.engine();engine.buy("coins","main");val old=engine.state.value.record!!
