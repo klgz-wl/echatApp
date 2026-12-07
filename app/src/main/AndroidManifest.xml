@@ -39,6 +39,9 @@
         <meta-data
             android:name="kit.configuration.fingerprint"
             android:value="@string/kit_configuration_fingerprint" />
+        <meta-data android:name="build.source.revision" android:value="@string/build_source_revision" />
+        <meta-data android:name="build.source.dirty" android:value="@string/build_source_dirty" />
+        <meta-data android:name="build.timestamp.utc" android:value="@string/build_timestamp_utc" />
         <activity
             android:name=".MainActivity"
             android:exported="true">
