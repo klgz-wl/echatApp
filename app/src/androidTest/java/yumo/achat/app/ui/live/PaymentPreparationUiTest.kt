@@ -36,8 +36,8 @@ class PaymentPreparationUiTest {
         officialSdkLaunchAccepted = false,
     ))
     private val catalog = AchatBackendParsers.parseStoreCatalog("""{"data":{"products":[
-        {"id":"pack100","type":"diamond","value":100,"price":9.99,"currency":"USD","sort_order":1},
-        {"id":"pack200","type":"diamond","value":200,"price":19.99,"currency":"USD","sort_order":2}
+        {"id":"pack100","type":"diamond","value":100,"price":9.99,"original_price":9.99,"currency":"USD","sort_order":1},
+        {"id":"pack200","type":"diamond","value":200,"price":19.99,"original_price":19.99,"currency":"USD","sort_order":2}
     ]}}""")
 
     private fun locked() = locksTopUpProductSelection(payment, purchase, session.userId)
@@ -64,6 +64,7 @@ class PaymentPreparationUiTest {
 
     @Test fun topUpCanSelectAnotherAmountAfterGooglePlayConnectionCode3() {
         val selected = mutableStateOf("pack100")
+        org.junit.Assert.assertEquals(2, catalog.products.count { it.canDisplayForPurchase(catalog.userInfo) })
         assertFalse(locked()); assertFalse(busy())
         compose.setContent {
             AchatTheme {
@@ -81,7 +82,7 @@ class PaymentPreparationUiTest {
             }
         }
         compose.onNodeWithText("(code 3)", substring = true).assertIsDisplayed()
-        secondPack().assertIsEnabled().performClick()
+        secondPack().performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals("pack200", selected.value) }
         secondPack().assertIsSelected()
     }
