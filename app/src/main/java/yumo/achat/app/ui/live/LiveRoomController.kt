@@ -402,7 +402,12 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
     if(!valid()||privateMode!=mode||state.sessionId!=originSession)return@runAction
     giftIcons[gift.scope to body.getString("gift_id")]=pending.optString("icon").takeIf{it.isNotBlank()&&it!="null"}
     state=state.copy(gifts=emptyList(),giftPanelVisible=false,giftSuccessSerial=state.giftSuccessSerial+1)
-    if(state.privateActive)requestedGifts+=data.getString("event_id")
+    if(state.privateActive){
+     val eventId=data.getString("event_id")
+     requestedGifts+=eventId
+     val message=LiveChatMessage(eventId,"",pending.getString("name"),gift=true,giftId=body.getString("gift_id"),giftScope=gift.scope,giftIcon=giftIcons[gift.scope to body.getString("gift_id")],own=true)
+     state=state.copy(messages=(state.messages.filterNot{it.id==eventId}+message).takeLast(100))
+    }
     snapshot()
    }catch(c:CancellationException){throw c}catch(e:Exception){
     if(!receiptAccepted)roomEvent("live_gift_result",giftProperties+mapOf("status" to if(requestFailure(e)=="unknown")"unknown"else"rejected","fail_reason" to requestFailure(e)),context=eventContext)

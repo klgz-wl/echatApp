@@ -52,6 +52,31 @@ class LiveRoomFlowTest {
   private fun session()=JSONObject().put("id","session").put("status","active").put("minute_price",5).put("initial_minutes",3).put("server_time","2026-11-27T00:00:00Z").put("paid_until","2026-11-27T00:03:00Z").put("routine_assets",JSONArray().put(asset(true)))
  }
  private fun controller(backend:Backend,scope:CoroutineScope)=LiveRoomController(backend,scope,MemoryLiveOperationStore(),"persona","Name",null,elapsedMillis={100L})
+ @Test fun privateGiftReceiptShowsOwnGiftEvenWhenSnapshotFails()=runBlocking {
+  val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+  try {
+   val backend=Backend();val room=controller(backend,scope)
+   room.enter();room.openQuote();room.confirmPrivate();delay(2100)
+   assertTrue(room.state.privateActive)
+   room.openGifts(true)
+   backend.giftUnknown=true;room.sendGift("private");delay(20)
+   assertTrue(room.state.messages.isEmpty())
+   backend.giftUnknown=false;backend.snapshotFailure=true
+   room.sendGift("private");delay(20)
+   val gift=room.state.messages.single()
+   assertTrue(gift.own);assertTrue(gift.gift)
+   assertEquals("private",gift.text)
+   assertEquals("https://media.example/private.png",gift.giftIcon)
+   assertEquals("private",gift.giftScope)
+   assertFalse(room.state.giftPanelVisible)
+   backend.snapshotFailure=false
+   fun notice(id:String,seq:Int)=JSONObject().put("event_id",id).put("room_id","room").put("seq",seq).put("payload_version",1).put("kind","gift_notice").put("payload",JSONObject().put("session_id","session").put("gift_id","private").put("gift_name","private").put("sender_display_name","Other"))
+   backend.commentEvents=JSONArray().put(notice("event",1)).put(notice("other",2))
+   room.retry();delay(20)
+   assertNull(room.state.error)
+   assertEquals(listOf(gift),room.state.messages)
+  }finally{scope.cancel()}
+ }
  @Test fun privateRoomOnlyShowsAcceptedOwnCommentsAndDeduplicatesEcho()=runBlocking {
   val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
   try {
