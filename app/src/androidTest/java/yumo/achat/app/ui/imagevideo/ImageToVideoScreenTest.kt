@@ -1,8 +1,5 @@
 package yumo.achat.app.ui.imagevideo
 
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -59,20 +56,13 @@ class ImageToVideoScreenTest {
     }
 
     @Test
-    fun imageToVideoDesignIsDisplayed() {
+    fun videoShowsUnfilteredCatalogAndImageMenuStaysHidden() {
         composeRule.onNodeWithText("Zorv").assertIsDisplayed()
-        composeRule.onNodeWithTag("catalog-category-tabs").assertIsDisplayed()
+        composeRule.onNodeWithTag("catalog-category-tabs").assertDoesNotExist()
         composeRule.onNodeWithText("VIDEO").assertIsDisplayed()
-        composeRule.onNodeWithText("IMAGE").assertIsDisplayed()
+        composeRule.onNodeWithText("IMAGE").assertDoesNotExist()
         composeRule.onNodeWithText("VIDEO").assertIsSelected()
         // Short visibility follows the authenticated profile; explicit A/B tests cover both cases.
-    }
-
-    @Test
-    fun backendCategoryBecomesSelectedWhenTapped() {
-        val tabs = composeRule.onAllNodes(isSelectable() and hasAnyAncestor(hasTestTag("catalog-category-tabs")))
-        assumeTrue("Requires at least two backend categories", tabs.fetchSemanticsNodes().size >= 2)
-        tabs[1].performClick().assertIsSelected()
     }
 
     @Test
@@ -119,21 +109,6 @@ class ImageToVideoScreenTest {
         androidx.test.espresso.Espresso.pressBack()
         composeRule.onNodeWithText("SHORT").assertIsSelected()
         composeRule.onNodeWithTag("short-discovery").assertIsDisplayed()
-    }
-
-    @Test
-    fun imageNavigationBecomesSelectedWhenTapped() {
-        composeRule.onNodeWithText("IMAGE").performClick()
-        composeRule.onNodeWithText("IMAGE").assertIsSelected()
-    }
-
-    @Test
-    fun imageNavigationShowsImageToImageDesign() {
-        composeRule.onNodeWithText("IMAGE").performClick()
-
-        composeRule.onNodeWithText("Zorv").assertIsDisplayed()
-        composeRule.onNodeWithTag("catalog-category-tabs").assertIsDisplayed()
-        composeRule.onNodeWithText("USE THIS TEMPLATE").assertIsDisplayed()
     }
 
     @Test
@@ -219,18 +194,6 @@ class ImageToVideoScreenTest {
         composeRule.onNodeWithText("Tap to choose an image - we'll apply this template.").assertIsDisplayed()
         composeRule.onNodeWithText("Choose photo").assertExists()
         composeRule.onNodeWithText("CONTINUE").assertExists()
-    }
-
-    @Test
-    fun imageTemplateOpensUploadPhotoScreenWithImageNavigationSelected() {
-        composeRule.onNodeWithText("IMAGE").performClick()
-        assumeUsableLiveTemplate()
-        composeRule.onNodeWithText("USE THIS TEMPLATE").performClick()
-
-        composeRule.onNodeWithText("Upload photo").assertIsDisplayed()
-        composeRule.onNodeWithText("TEMPLATE PREVIEW").assertIsDisplayed()
-        composeRule.onNodeWithText("YOUR PHOTO").assertIsDisplayed()
-        composeRule.onNodeWithText("IMAGE").assertIsSelected()
     }
 
     @Test

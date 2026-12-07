@@ -42,6 +42,7 @@ import javax.inject.Singleton
     val officialPreparationCode:Int? = null,
     val officialSdkLaunchAccepted:Boolean = false,
     val officialUserCancelled:Boolean = false,
+    val selectionReleased:Boolean = false,
 ) {
     val thirdParty get() = initialized?.channelType == "third_party"
     val orderCreationUnknown get() = stage == PaymentStage.UNCERTAIN && orderId == null
@@ -95,3 +96,19 @@ class PreferencePaymentStorage @Inject constructor(@ApplicationContext context: 
     }
 }
 fun interface PaymentClock { fun now(): Long }
+
+/** Release the checkout presentation without changing the original order's accounting state. */
+fun PaymentRecord.canReleaseUnconfirmedSelection(checkoutVisible: Boolean = false): Boolean {
+    if (productType != "diamond" || !unresolved || officialPurchasePending ||
+        stage == PaymentStage.AWAITING_FULFILLMENT || recoveryRequired || checkoutVisible) return false
+    return when (stage) {
+        PaymentStage.UNCERTAIN -> officialResultUnconfirmed ||
+            error in setOf("order_unknown", "verification_failed", "payment_unconfirmed")
+        PaymentStage.INITIALIZING -> error == "initialize_failed"
+        PaymentStage.CHECKOUT -> thirdParty && openedAt != null
+        else -> false
+    }
+}
+
+fun allowsUnconfirmedPaymentReplacement(state: PaymentViewState): Boolean =
+    !state.busy && !state.storageFailed && state.record?.canReleaseUnconfirmedSelection(state.checkoutVisible) == true

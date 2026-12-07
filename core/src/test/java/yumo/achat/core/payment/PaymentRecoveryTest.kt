@@ -43,7 +43,7 @@ class PaymentRecoveryTest {
             engine.buy("original", "manual"); val key = engine.state.value.record!!.key
             assertEquals(PaymentStage.UNCERTAIN, engine.state.value.record?.stage)
             assertTrue(engine.state.value.record!!.unresolved)
-            engine.buy("other", "manual")
+            engine.buy("original", "manual")
             assertEquals(listOf(key, key), keys)
             assertEquals("original", engine.state.value.record?.productId)
         }

@@ -156,3 +156,7 @@ description: Use when implementing or verifying Zorv short-drama discovery, hist
 - Each visible page owns lazy scroll state and a request gate keyed by refresh generation plus current tail/count. Claim before callback, require RESUMED/nonempty/hasMore/not busy/no error; account or filter changes reset the gate. No requests behind playback/overlay screens. Returning from details should preserve the originating list position where its current navigation ownership allows.
 - Apply the same interaction contract to My Creations and Diamond History; reuse existing endpoint/record ordering and existing payment/history boundaries. Do not expose the hidden Live Streaming History entry or change paid playback.
 - Validate real pull gestures, near-end request dedupe, end/error states, same-content refresh, failed refresh retaining data, exact-page retries, filter/owner cancellation, unchanged card navigation and analytics.
+
+## Portable short-drama analytics handoff
+
+- Maintain `docs/短剧跨App埋点接入指南.md` as a standalone Markdown contract grounded in current event call sites. Include routing, field types and conditional requirements, actual enums, exposure/playback/unlock ownership and dedupe, canonical versus compatibility events, examples, failure classifications and acceptance cases. Distinguish recommendations from current behavior (no summary before first playback; home_entitled is authorized playback, not restricted preview; watch_summary is reserved without call sites). Do not imply online collection acceptance or universal HTTP ingestion endpoints.

@@ -106,7 +106,7 @@ internal class LiveRoomController(
  private fun clock(data:JSONObject){data.optString("server_time").takeIf{it.isNotBlank()}?.let{serverMillis=liveTime(it);serverElapsed=elapsedMillis()}}
  private fun serverNow()=serverMillis+(elapsedMillis()-serverElapsed)
  private fun runAction(block:suspend ()->Unit){if(state.busy||!valid()||state.phase in setOf(LiveRoomPhase.ENDING,LiveRoomPhase.ENDED))return;requestJob=scope.launch{state=state.copy(busy=true,error=null);try{lock.withLock{block()}}catch(c:CancellationException){throw c}catch(e:Exception){if(live)state=state.copy(error=e.message?:"Live request failed")}finally{if(live)state=state.copy(busy=false)}}}
- fun enter(){if(job!=null)return;job=scope.launch{
+ fun enter(){if(job!=null)return;state=state.copy(phase=LiveRoomPhase.LOADING,error=null);job=scope.launch{
   try{
    // Recover only original persisted operations; never start a historical room automatically.
    recoverPending()
@@ -461,7 +461,7 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
   if(!wasPrivate&&state.phase in setOf(LiveRoomPhase.ENDING,LiveRoomPhase.ENDED))return
   if(wasPrivate){currentInstanceBody=store.read("$opPrefix:instance")?.let(::JSONObject)}
   if(!state.privateActive&&preparedRevision!=routineRevision){nextRoutine();return}
-  state=state.copy(media=LiveMediaTarget(preparedUrl,++version,instance,deadline,asset.getString("asset_version_id")))
+  state=state.copy(media=LiveMediaTarget(preparedUrl,++version,instance,deadline,asset.getString("asset_version_id")),error=null)
  }
  fun mediaPosition(version:Long,positionMillis:Long){if(state.media?.version==version||expiredTarget?.version==version)positions[version]=positionMillis.coerceAtLeast(0)}
  fun mediaStarted(version:Long){
@@ -543,7 +543,14 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
  fun confirmEnd(){if(live)requestPrivateStop()}
  private suspend fun stopPrivate(){requestPrivateStop().await()}
  fun completeEnd(){if(!valid())return;state=state.copy(phase=LiveRoomPhase.PUBLIC,busy=false);startHeartbeat();startNotifications();startPolling();scope.launch{lock.withLock{if(valid()&&state.phase==LiveRoomPhase.PUBLIC){try{heartbeat();nextRoutine()}catch(c:CancellationException){throw c}catch(e:Exception){state=state.copy(error=e.message)}}}}}
- fun retry(){if(state.phase==LiveRoomPhase.ENDING){confirmEnd();return};if(state.visitId==null){job=null;enter()}else runAction{if(confirmBody!=null)confirmOriginal()else{heartbeat();snapshot();if(state.privateActive)syncSession();nextRoutine()}}}
+ fun retry(){if(state.phase==LiveRoomPhase.ENDING){confirmEnd();return};if(state.visitId==null){job=null;enter()}else runAction{
+  val recoveringEntry=state.phase==LiveRoomPhase.ERROR
+  if(confirmBody!=null)confirmOriginal()else{heartbeat();snapshot();if(state.privateActive)syncSession();nextRoutine()}
+  if(recoveringEntry){
+   state=state.copy(phase=if(state.privateActive)LiveRoomPhase.PRIVATE else LiveRoomPhase.PUBLIC)
+   startHeartbeat();startNotifications();startPolling()
+  }
+ }}
  fun setForeground(value:Boolean){if(foreground==value)return;foreground=value
   if(!value){privatePageAuthorized=false;routineDownloads.values.forEach{if(!it.isCompleted)it.cancel()};routineDownloads.entries.removeAll{!it.value.isCompleted};mediaPreparer?.cancelDownloads();notificationJob?.cancel();mediaJob?.cancel();requestJob?.cancel();state=state.copy(media=null,showEndConfirmation=false)
    if(state.sessionId!=null)requestPrivateStop()

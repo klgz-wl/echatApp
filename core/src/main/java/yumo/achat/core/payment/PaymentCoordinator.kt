@@ -63,6 +63,8 @@ class PaymentCoordinator @Inject constructor(val engine: PaymentEngine, private 
                     val pollable = shouldAutoPollPayment(record)
                     if (snapshot.epoch == sessions.current?.epoch && pollable && record?.orderId != null && record.unresolved &&
                         (record.openedAt != null || record.stage == PaymentStage.AWAITING_FULFILLMENT) && (record.key != observedKey || record.stage !in setOf(PaymentStage.CLOSED, PaymentStage.TIMED_OUT))) engine.poll(record.key)
+                    val reconciliationOwner=sessions.current
+                    if(kotlinx.coroutines.withTimeoutOrNull(3000){engine.pollReleasedOrders()}==true)refreshWallet(reconciliationOwner)
                     observedKey = record?.key
                     val current = state.value.record
                     val interval = configuration.interval(current?.initialized?.queryIntervalSeconds) * 1000L
@@ -106,6 +108,7 @@ class PaymentCoordinator @Inject constructor(val engine: PaymentEngine, private 
         }
     }
 
+    suspend fun releaseUnconfirmedSelectionAwait(key: String, epoch: String) = engine.releaseUnconfirmedSelection(key, epoch)
     fun retry(key: String) { scope.launch { retryAwait(key) } }
     suspend fun retryAwait(key: String) {
         val snapshot = state.value

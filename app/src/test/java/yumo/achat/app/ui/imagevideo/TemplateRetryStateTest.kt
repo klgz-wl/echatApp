@@ -10,28 +10,9 @@ import yumo.achat.core.backend.VisualTemplate
 
 class TemplateRetryStateTest {
     @Test
-    fun `category IDs come from the selected backend modality list`() {
-        val state = AchatBackendUiState(
-            videoCategories = listOf(yumo.achat.core.backend.VisualCategory("v-portrait", "Portrait", 1),
-                yumo.achat.core.backend.VisualCategory("v-dance", "Dance", 2)),
-            imageCategories = listOf(yumo.achat.core.backend.VisualCategory("i-style", "Style", 1)))
-        assertEquals("v-dance", state.selectedTemplateCategoryId(TemplateSection.Video, 1))
-        assertEquals("i-style", state.selectedTemplateCategoryId(TemplateSection.Image, 0))
-        assertNull(state.selectedTemplateCategoryId(TemplateSection.Image, 1))
-    }
-
-    @Test
-    fun `template tabs map to backend sort values`() {
-        assertEquals("hot", templateSortBy(TemplateSection.Video, selectedTab = 0))
-        assertEquals("hot", templateSortBy(TemplateSection.Video, selectedTab = 1))
-        assertEquals("latest", templateSortBy(TemplateSection.Image, selectedTab = 0))
-        assertEquals("latest", templateSortBy(TemplateSection.Image, selectedTab = 1))
-    }
-
-    @Test
-    fun `video and image show their template tabs`() {
-        assertTrue(shouldShowTemplateTabs(TemplateSection.Video))
-        assertTrue(shouldShowTemplateTabs(TemplateSection.Image))
+    fun `unfiltered template catalogs use modality default sort`() {
+        assertEquals("hot", templateSortBy(TemplateSection.Video))
+        assertEquals("latest", templateSortBy(TemplateSection.Image))
     }
 
     @Test

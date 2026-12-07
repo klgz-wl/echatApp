@@ -253,8 +253,6 @@ data class AchatHomeData(
     val imageTemplates: List<VisualTemplate>,
     val videoTemplateErrorMessage: String?,
     val imageTemplateErrorMessage: String?,
-    val videoCategories: List<VisualCategory>,
-    val imageCategories: List<VisualCategory>,
     val videoTemplatePage: Int = 1,
     val videoTemplatesHasMore: Boolean = false,
     val imageTemplatePage: Int = 1,

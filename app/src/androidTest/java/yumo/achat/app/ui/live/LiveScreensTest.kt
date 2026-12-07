@@ -10,6 +10,18 @@ import org.junit.Test
 
 class LiveScreensTest {
  @get:Rule val compose = createComposeRule()
+ @Test fun failedRoomStopsLoadingAndRetryRestoresLoading() {
+  val state=mutableStateOf(LiveRoomUi("Host",error="Live streaming is currently unavailable."))
+  compose.setContent { MaterialTheme { LiveRoomScreen(state.value,{},{},{},{},{},{},{},{},{}) } }
+  compose.onNodeWithText("Live streaming is currently unavailable.").assertIsDisplayed()
+  compose.onNodeWithText("Retry").assertIsDisplayed()
+  compose.onAllNodes(hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo.Indeterminate)).assertCountEquals(0)
+  compose.onNodeWithContentDescription("Send message").assertIsNotEnabled()
+  compose.onNodeWithText("Tip").assertIsNotEnabled()
+  compose.onNodeWithText("Starting something private").assertIsNotEnabled()
+  compose.runOnIdle {state.value=state.value.copy(error=null)}
+  compose.onAllNodes(hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo.Indeterminate)).assertCountEquals(1)
+ }
  @Test fun roomSwitchesPublicControlsToPrivateActions() {
   val state=mutableStateOf(LiveRoomUi("Real host",ready=true))
   compose.setContent { MaterialTheme { LiveRoomScreen(state.value,{},{},{},{},{},{},{},{},{}) } }

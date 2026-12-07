@@ -33,10 +33,13 @@ class PaymentEngineTest {
         assertEquals("payment_unconfirmed", engine.state.value.record?.error)
         assertTrue(engine.state.value.record!!.unresolved)
         engine = f.engine(); engine.restore(); engine.poll(key)
-        assertEquals("payment_unconfirmed", engine.state.value.record?.error)
+        assertNull(engine.state.value.record)
+        assertEquals("payment_unconfirmed", f.store.records.single().error)
+        assertTrue(f.store.records.single().selectionReleased)
         assertEquals(1, f.orders)
         engine.officialResult(key, cancelledOrUnavailable = true, userCancelled = true)
-        assertTrue(engine.state.value.record!!.locallyReleased)
+        assertTrue(f.store.records.single().locallyReleased)
+        assertNull(engine.state.value.record)
     }
     @Test fun `unknown result never downgrades fulfillment`() = runBlocking {
         val f = Fixture(); f.login(); f.api.official = true
@@ -72,8 +75,10 @@ class PaymentEngineTest {
         engine.retry(key)
         engine = engine(); engine.restore(); engine.retry(key)
         assertEquals(1, creates)
-        assertNull(engine.state.value.record!!.orderId)
-        assertEquals(PaymentStage.UNCERTAIN, engine.state.value.record!!.stage)
+        assertNull(engine.state.value.record)
+        assertNull(f.store.records.single().orderId)
+        assertEquals(PaymentStage.UNCERTAIN, f.store.records.single().stage)
+        assertTrue(f.store.records.single().selectionReleased)
     }
     @Test fun `lost create response restores durable intent and retries original product`() = runBlocking {
         val f = Fixture(); f.login(); f.createFailure = true

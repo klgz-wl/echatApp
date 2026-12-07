@@ -163,16 +163,6 @@ class AchatRepository(
                     sessionManager.authenticated { token -> client.templates(token, "image", sortBy = "latest") }
                 }
             }
-            val videoCategories = async {
-                optionalBackendValue {
-                    sessionManager.authenticated { token -> client.categories(token, "video") }
-                }.orEmpty()
-            }
-            val imageCategories = async {
-                optionalBackendValue {
-                    sessionManager.authenticated { token -> client.categories(token, "image") }
-                }.orEmpty()
-            }
             val loadedVideoTemplates = videoTemplates.await()
             val loadedImageTemplates = imageTemplates.await()
 
@@ -186,8 +176,6 @@ class AchatRepository(
                 imageTemplateErrorMessage = loadedImageTemplates.errorMessage,
                 videoTemplateSessionUnavailable = loadedVideoTemplates.sessionUnavailable,
                 imageTemplateSessionUnavailable = loadedImageTemplates.sessionUnavailable,
-                videoCategories = videoCategories.await(),
-                imageCategories = imageCategories.await(),
                 videoTemplatePage = loadedVideoTemplates.page,
                 videoTemplatesHasMore = loadedVideoTemplates.page.toLong() * loadedVideoTemplates.pageSize < loadedVideoTemplates.total,
                 imageTemplatePage = loadedImageTemplates.page,

@@ -19,7 +19,7 @@ fun blocksNewCoinPurchase(status: CoinPurchaseStatus): Boolean =
 data class CoinPurchaseState(val epoch: String? = null, val status: CoinPurchaseStatus = CoinPurchaseStatus.IDLE,
     val failureStage: ConsumablePurchaseStage? = null, val revision: Long = 0,
     val price: Double? = null, val currency: String? = null,
-    val sdkLaunchAccepted:Boolean=false,val failureCode:Int?=null,val storePurchaseConfirmed:Boolean=false)
+    val sdkLaunchAccepted:Boolean=false,val failureCode:Int?=null,val storePurchaseConfirmed:Boolean=false, val orderId: String? = null)
 
 /** 参考 DiamondViewModel 的顺序移到进程级控制器，离开页面不丢失已开始的交易。 */
 @Singleton
@@ -53,6 +53,14 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
                 CoinPurchaseStatus.PENDING, CoinPurchaseStatus.AWAITING_FULFILLMENT,
             )) {
             mutable.value = current.copy(status = CoinPurchaseStatus.COMPLETED)
+        }
+    }
+
+    fun releaseUnconfirmedOrder(expectedEpoch: String, orderId: String) {
+        val current = mutable.value
+        if (current.epoch == expectedEpoch && current.orderId == orderId &&
+            current.status == CoinPurchaseStatus.AWAITING_FULFILLMENT && !current.storePurchaseConfirmed) {
+            mutable.compareAndSet(current, current.copy(status = CoinPurchaseStatus.IDLE, orderId = null))
         }
     }
 
@@ -138,7 +146,7 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
                     (result as? ConsumablePurchaseResult.Failure)?.stage, revision, price, currency,sdkLaunchAccepted,
                     (result as? ConsumablePurchaseResult.Failure)?.let { failure ->
                         if(failure.stage==ConsumablePurchaseStage.PRODUCT_QUERY)productQueryResponseCode?:failure.code else failure.code
-                    },storePurchaseConfirmed=resolvedStorePurchaseConfirmed(result))
+                    },storePurchaseConfirmed=resolvedStorePurchaseConfirmed(result), orderId=reportedOrder)
                 when (result) {
                     is ConsumablePurchaseResult.Success -> {
                         if (!config.backendOwnedFulfillment) {
@@ -150,16 +158,16 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
                 }
             } catch (cancelled: CancellationException) {
                 if (mutable.value.epoch == session.epoch && mutable.value.status != CoinPurchaseStatus.COMPLETED) {
-                    mutable.value = CoinPurchaseState(session.epoch, if(sdkLaunchAccepted)CoinPurchaseStatus.AWAITING_FULFILLMENT else CoinPurchaseStatus.FAILED, failureStage=activeStage,revision=revision,sdkLaunchAccepted=sdkLaunchAccepted)
+                    mutable.value = CoinPurchaseState(session.epoch, if(sdkLaunchAccepted)CoinPurchaseStatus.AWAITING_FULFILLMENT else CoinPurchaseStatus.FAILED, failureStage=activeStage,revision=revision,sdkLaunchAccepted=sdkLaunchAccepted,orderId=reportedOrder)
                 }
                 throw cancelled
             }
-            catch (_: Exception) { mutable.value = CoinPurchaseState(session.epoch, CoinPurchaseStatus.FAILED, failureStage=activeStage,revision=revision,sdkLaunchAccepted=sdkLaunchAccepted) }
+            catch (_: Exception) { mutable.value = CoinPurchaseState(session.epoch, CoinPurchaseStatus.FAILED, failureStage=activeStage,revision=revision,sdkLaunchAccepted=sdkLaunchAccepted,orderId=reportedOrder) }
             finally { lease.close() }
         } }catch(cancelled:CancellationException){
             if(mutable.value.epoch==session.epoch&&mutable.value.revision==revision&&mutable.value.status==CoinPurchaseStatus.BUSY)
                 mutable.value=mutable.value.copy(status=if(sdkLaunchAccepted)CoinPurchaseStatus.AWAITING_FULFILLMENT else CoinPurchaseStatus.FAILED,
-                    failureStage=activeStage,sdkLaunchAccepted=sdkLaunchAccepted)
+                    failureStage=activeStage,sdkLaunchAccepted=sdkLaunchAccepted,orderId=reportedOrder)
             throw cancelled
         }finally{lease.close()}
     }

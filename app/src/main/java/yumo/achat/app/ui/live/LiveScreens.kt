@@ -43,7 +43,7 @@ import yumo.achat.app.R
 import yumo.achat.app.ui.theme.*
 import yumo.achat.app.ui.imagevideo.ZorvBrandHeader
 
-internal data class LivePersonaUi(val id:String,val name:String,val avatarUrl:String?=null,val description:String?=null,val badge:String?=null)
+internal data class LivePersonaUi(val id:String,val name:String,val avatarUrl:String?=null,val description:String?=null,val badge:String?=null,val previewVideoUrl:String?=null)
 internal data class LiveCategoryUi(val id:String,val name:String)
 internal data class LiveGiftUi(val id:String,val name:String,val price:Long,val icon:String?=null,val privateOnly:Boolean=false,val available:Boolean=true)
 internal data class LiveMessageUi(val id:String,val name:String,val text:String,val own:Boolean=false,val gift:Boolean=false,val giftIcon:String?=null)
@@ -58,6 +58,29 @@ internal fun LiveCatalogScreen(items:List<LivePersonaUi>,loading:Boolean,error:S
     refreshing:Boolean=false,onRetry:()->Unit=onRefresh,active:Boolean=true,refreshRevision:Long=0) {
  val lifecycle=LocalLifecycleOwner.current.lifecycle
  val gridState=rememberLazyGridState()
+ var previewIds by remember { mutableStateOf(emptySet<String>()) }
+ var failedPreviews by remember(refreshRevision) { mutableStateOf(emptySet<String>()) }
+ val previewUrls=items.mapNotNull{item->item.previewVideoUrl?.let{item.id to it}}.toMap()
+ LaunchedEffect(gridState,active,lifecycle,previewUrls,failedPreviews) {
+  previewIds=emptySet()
+  if(active) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+   try {
+    snapshotFlow {
+     val layout=gridState.layoutInfo
+     val candidates=layout.visibleItemsInfo.mapNotNull { info ->
+      val id=info.key as? String ?: return@mapNotNull null
+      val url=previewUrls[id] ?: return@mapNotNull null
+      if("$id:$url" in failedPreviews)return@mapNotNull null
+      val height=(minOf(info.offset.y+info.size.height,layout.viewportEndOffset)-maxOf(info.offset.y,layout.viewportStartOffset)).coerceAtLeast(0)
+      val width=(minOf(info.offset.x+info.size.width,layout.viewportSize.width)-maxOf(info.offset.x,0)).coerceAtLeast(0)
+      val area=info.size.width.toDouble()*info.size.height
+      LivePreviewCandidate(id,if(area>0)(height.toDouble()*width/area).toFloat() else 0f,info.index)
+     }
+     livePreviewIds(candidates,true,gridState.isScrollInProgress)
+    }.collect {previewIds=it}
+   } finally {previewIds=emptySet()}
+  }
+ }
  val paging=remember {LivePagingGate()}
  val moreCallback by rememberUpdatedState(onMore)
  val pullState=rememberPullRefreshState(refreshing=loading && refreshing,onRefresh={
@@ -91,6 +114,9 @@ internal fun LiveCatalogScreen(items:List<LivePersonaUi>,loading:Boolean,error:S
     items(items,key={it.id}){ item ->
      Box(Modifier.fillMaxWidth().aspectRatio(.63f).clip(RoundedCornerShape(24.dp)).background(AchatSurface).border(1.dp,Color.White.copy(alpha=.08f),RoundedCornerShape(24.dp)).clickable{onOpen(item)}) {
       AsyncImage(item.avatarUrl,item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+      if(active && item.id in previewIds) item.previewVideoUrl?.let {url ->
+       LiveCatalogPreview(url,onFailed={failedPreviews=failedPreviews+"${item.id}:$url"},modifier=Modifier.fillMaxSize())
+      }
       Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent,AchatDeepNavy))))
       item.badge?.takeIf{it.isNotBlank()}?.let { badge -> Text(badge,Modifier.align(Alignment.TopEnd).padding(10.dp).clip(CircleShape).background(AchatPink).padding(horizontal=10.dp,vertical=3.dp),color=Color.White,fontSize=10.sp,fontWeight=FontWeight.Bold) }
       Column(Modifier.align(Alignment.BottomStart).padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {

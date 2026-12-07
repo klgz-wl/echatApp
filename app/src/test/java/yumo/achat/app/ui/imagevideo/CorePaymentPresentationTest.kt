@@ -8,7 +8,7 @@ import yumo.achat.core.payment.PaymentStage
 import yumo.achat.core.payment.PaymentViewState
 
 class CorePaymentPresentationTest {
-    @Test fun `unknown official result unlocks amount selection but not payment creation`() {
+    @Test fun `unknown official result unlocks amount selection and explicit new payment`() {
         val record = PaymentRecord("old", "user", "coins100", "main", orderId = "old-order",
             productType = "diamond", stage = PaymentStage.UNCERTAIN,
             officialResultUnconfirmed = true, error = "payment_unconfirmed",
@@ -16,7 +16,7 @@ class CorePaymentPresentationTest {
         val state = PaymentViewState("epoch", record)
         val presentation = corePaymentPresentation(state)
         assertFalse(presentation.locksProductSelection)
-        assertFalse(presentation.canStartPurchase)
+        assertTrue(presentation.canStartPurchase)
         assertTrue(presentation.canRetry)
         assertFalse(shouldAdoptPaymentProduct("different-key", state, locked = false))
         assertFalse(locksTopUpProductSelection(state,
@@ -24,6 +24,13 @@ class CorePaymentPresentationTest {
         val pending = state.copy(record = record.copy(officialPurchasePending = true))
         assertTrue(locksTopUpProductSelection(pending,
             yumo.achat.core.billing.CoinPurchaseState("epoch", yumo.achat.core.billing.CoinPurchaseStatus.PENDING), "user"))
+    }
+    @Test fun `new amount hides old order identity and retry error`() {
+        val record=PaymentRecord("old","user","coins100","main",orderId="old-order",productType="diamond",stage=PaymentStage.UNCERTAIN,officialResultUnconfirmed=true,error="payment_unconfirmed")
+        val state=PaymentViewState("epoch",record)
+        org.junit.Assert.assertNull(visibleTopUpPaymentState(state,"coins200").record)
+        org.junit.Assert.assertEquals(record,visibleTopUpPaymentState(state,"coins100").record)
+        org.junit.Assert.assertNull(visibleTopUpPaymentState(state.copy(record=record.copy(selectionReleased=true)),"coins100").record)
     }
     @Test fun `cancelled order refresh cannot overwrite manually selected amount`() {
         val record = PaymentRecord("old", "user", "coins100", "main", orderId = "old-order",

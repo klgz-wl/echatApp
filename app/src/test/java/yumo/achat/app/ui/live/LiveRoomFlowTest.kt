@@ -17,6 +17,8 @@ class LiveRoomFlowTest {
   var waiting=false
   var heartbeatFailures=0
   var reportFails=false
+  var visitFailure=false
+  var blockVisit:CompletableDeferred<Unit>?=null
   var giftUnknown=false
   var secondPublic=false
   var ended=false
@@ -30,7 +32,8 @@ class LiveRoomFlowTest {
   override suspend fun request(method:String,path:String,body:JSONObject?):JSONObject {
    calls+=path to body?.let{JSONObject(it.toString())}
    return when {
-    path.endsWith("/visits")->JSONObject().put("visit_id","visit").put("room_id","room").put("client_instance_id",body!!.getString("client_instance_id")).put("server_time","2026-11-27T00:00:00Z").put("routine_assets",JSONArray().put(asset(false)))
+    path.endsWith("/visits")->{blockVisit?.await();if(visitFailure)throw LiveServiceException("LIVE_DISABLED",409);JSONObject().put("visit_id","visit").put("room_id","room").put("client_instance_id",body!!.getString("client_instance_id")).put("server_time","2026-11-27T00:00:00Z").put("routine_assets",JSONArray().put(asset(false)))
+    }
     path.endsWith("/heartbeat")-> {if(heartbeatFailures>0){heartbeatFailures--;throw LiveServiceException("LIVE_NETWORK_ERROR")};JSONObject().put("client_instance_id",body!!.getString("client_instance_id")).put("visit_status","active").put("server_time","2026-11-27T00:00:00Z")}
     path.contains("/snapshot?")->{if(snapshotFailure)error("snapshot offline");JSONObject().put("next_seq",commentEvents.length()+1).put("events",JSONArray((0 until commentEvents.length()).map{commentEvents.getJSONObject(it)}.filter{it.getLong("seq")>path.substringAfter("after_seq=").toLong()})).put("routine_revision",0).put("routine_assets",JSONArray().put(asset(false)))}
     path.endsWith("/messages")->{if(messageFailure)error("send offline");snapshotFailure=true;JSONObject().put("message_id","sent-1")}
@@ -52,6 +55,39 @@ class LiveRoomFlowTest {
   private fun session()=JSONObject().put("id","session").put("status","active").put("minute_price",5).put("initial_minutes",3).put("server_time","2026-11-27T00:00:00Z").put("paid_until","2026-11-27T00:03:00Z").put("routine_assets",JSONArray().put(asset(true)))
  }
  private fun controller(backend:Backend,scope:CoroutineScope)=LiveRoomController(backend,scope,MemoryLiveOperationStore(),"persona","Name",null,elapsedMillis={100L})
+ @Test fun retryAfterFirstHeartbeatFailureRestoresPublicRoomAndPolling()=runBlocking {
+  val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+  try {
+   val backend=Backend().apply{heartbeatFailures=1};val room=controller(backend,scope)
+   room.enter();delay(20)
+   assertEquals(LiveRoomPhase.ERROR,room.state.phase);assertNotNull(room.state.visitId)
+   room.retry();delay(20)
+   assertEquals(LiveRoomPhase.PUBLIC,room.state.phase);assertNull(room.state.error)
+   assertNotNull(room.state.media)
+   val heartbeats=backend.calls.count{it.first.endsWith("/heartbeat")}
+   delay(yumo.achat.app.BuildConfig.LIVE_HEARTBEAT_MS.toLong()+100)
+   assertTrue(backend.calls.count{it.first.endsWith("/heartbeat")}>heartbeats)
+   assertEquals(1,backend.calls.count{it.first.endsWith("/visits")})
+  }finally{scope.cancel()}
+ }
+ @Test fun rejectedEntryRetryResetsFailureBeforeWaitingForResponse()=runBlocking {
+  val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+  try {
+   val backend=Backend().apply{visitFailure=true};val room=controller(backend,scope)
+   room.enter();delay(20)
+   assertEquals("LIVE_DISABLED",room.state.error)
+   assertEquals(LiveRoomPhase.ERROR,room.state.phase)
+   backend.visitFailure=false;backend.blockVisit=CompletableDeferred()
+   room.retry();yield()
+   assertEquals(LiveRoomPhase.LOADING,room.state.phase)
+   assertNull(room.state.error)
+   backend.blockVisit!!.complete(Unit);delay(20)
+   assertEquals(LiveRoomPhase.PUBLIC,room.state.phase)
+   assertNotNull(room.state.media);assertNull(room.state.error)
+   val requests=backend.calls.filter{it.first.endsWith("/visits")}.map{it.second!!.getString("idempotency_key")}
+   assertEquals(1,requests.distinct().size)
+  }finally{scope.cancel()}
+ }
  @Test fun privateGiftReceiptShowsOwnGiftEvenWhenSnapshotFails()=runBlocking {
   val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
   try {

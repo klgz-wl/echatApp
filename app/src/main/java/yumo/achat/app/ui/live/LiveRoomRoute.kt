@@ -56,7 +56,7 @@ internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRech
             awaitCancellation()
         }
     }
-    val visibleError=state.error?.let{stringResource(R.string.live_request_error)}
+    val visibleError=state.error?.let{stringResource(liveRoomErrorResource(it))}
     LiveRoomScreen(
         LiveRoomUi(state.name,state.avatarUrl,state.audience,state.privateActive,
             state.media!=null,state.elapsedSeconds,state.muted,

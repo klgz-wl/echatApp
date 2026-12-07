@@ -116,21 +116,21 @@ internal fun LiveRoomScreen(state: LiveRoomUi, onClose: () -> Unit, onMute: () -
                     Text(it, color = Color.White)
                     TextButton(onClick = onRetry) { Text(stringResource(R.string.live_retry)) }
                 }
-                if (!state.ready) CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).size(28.dp), color = LiveRoomCyan)
+                if (!state.ready && state.error == null) CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).size(28.dp), color = LiveRoomCyan)
                 if (state.privateRoom) Text(stringResource(R.string.live_welcome, state.name),
                     Modifier.clip(RoundedCornerShape(16.dp)).background(LiveRoomGlass).padding(12.dp), color = Color.White, fontSize = 12.sp)
-                val send = { if (draft.isNotBlank() && !state.busy) onSend(draft) }
+                val send = { if (draft.isNotBlank() && state.ready && !state.busy) onSend(draft) }
                 Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).roomGlass(CircleShape, LiveRoomCyan)
                     .padding(start = 16.dp, end = 7.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val hint = stringResource(R.string.live_message_hint)
                     BasicTextField(draft, { draft = it }, Modifier.weight(1f).semantics { contentDescription = hint },
-                        enabled = !state.busy, singleLine = true,
+                        enabled = state.ready && !state.busy, singleLine = true,
                         textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 14.sp),
                         cursorBrush = androidx.compose.ui.graphics.SolidColor(LiveRoomCyan),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { send() }),
                         decorationBox = { field -> Box { if (draft.isEmpty()) Text(hint, color = Color(0xFF94A3B8), fontSize = 14.sp); field() } })
-                    IconButton(onClick = { send() }, enabled = draft.isNotBlank() && !state.busy,
+                    IconButton(onClick = { send() }, enabled = draft.isNotBlank() && state.ready && !state.busy,
                         modifier = Modifier.size(36.dp).background(Brush.linearGradient(listOf(LiveRoomCyan, Color(0xFF00B8D4))), CircleShape)) {
                         Icon(painterResource(R.drawable.ic_live_room_send), stringResource(R.string.live_send), Modifier.size(16.dp),
                             tint = Color(0xFF0B0B18).copy(alpha = if (draft.isNotBlank() && !state.busy) 1f else .4f))

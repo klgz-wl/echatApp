@@ -47,8 +47,12 @@ internal data class CorePaymentPresentation(
 )
 
 internal fun allowsUnconfirmedTopUpSelection(state: PaymentViewState): Boolean =
-    state.record?.let { it.productType == "diamond" && it.initialized?.channelType == "official" &&
-        it.stage == PaymentStage.UNCERTAIN && it.officialResultUnconfirmed && !it.officialPurchasePending } == true
+    yumo.achat.core.payment.allowsUnconfirmedPaymentReplacement(state)
+
+/** Hide detached/changed-amount identity without deleting original-order evidence. */
+internal fun visibleTopUpPaymentState(state:PaymentViewState,selectedProductId:String?):PaymentViewState =
+    if(state.record?.selectionReleased==true || (selectedProductId!=null && state.record?.productId!=selectedProductId && allowsUnconfirmedTopUpSelection(state)))
+        state.copy(record=null,checkoutVisible=false) else state
 
 internal fun locksTopUpProductSelection(state: PaymentViewState,
     purchase: yumo.achat.core.billing.CoinPurchaseState, userId: String?): Boolean =
@@ -72,11 +76,11 @@ internal fun corePaymentPresentation(state: PaymentViewState): CorePaymentPresen
     )) && stage !in setOf(PaymentStage.SUCCESS, PaymentStage.FAILED, PaymentStage.ACCESS_DENIED)
     return CorePaymentPresentation(
         locksProductSelection = active && !allowsUnconfirmedTopUpSelection(state),
-        canStartPurchase = !state.busy && !state.storageFailed && !active && (record == null || record.locallyReleased || stage in setOf(
+        canStartPurchase = !state.busy && !state.storageFailed && (allowsUnconfirmedTopUpSelection(state) || (!active && (record == null || record.locallyReleased || stage in setOf(
             PaymentStage.FAILED,
             PaymentStage.ACCESS_DENIED,
             PaymentStage.SUCCESS,
-        )),
+        )))),
         canRetry = active && !state.busy && !state.storageFailed && (record?.recoveryRequired == true || record?.officialLaunchRequiresUserAction == true || hasVisibleError ||
             (stage == PaymentStage.CHECKOUT && !state.checkoutVisible) || stage in setOf(
             PaymentStage.INITIALIZING,
@@ -203,4 +207,14 @@ internal fun playPreparationPresentation(stage: String?, code: Int?, sdkLaunchAc
     }
     return if (code == null) PlayPreparationPresentation(resources.first)
         else PlayPreparationPresentation(resources.second,listOf(code))
+}
+
+/** Classify typed payment failures before the shared formatter normalizes their suffix. */
+internal fun topUpFailureDiagnosticCode(messageRes: Int?): String = when (messageRes) {
+    R.string.top_up_prepare_error, R.string.top_up_payment_failed,
+    R.string.top_up_card_declined, R.string.top_up_card_expired,
+    R.string.top_up_card_invalid, R.string.top_up_card_insufficient_funds,
+    R.string.top_up_payment_channel_unavailable, R.string.top_up_google_play_unavailable -> "E-601"
+    R.string.top_up_checkout_page_error -> "E-303"
+    else -> "E-602"
 }

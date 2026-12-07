@@ -5,6 +5,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveParsersTest {
+    @Test fun catalogPreviewIsOptionalAndRejectsUnsafeUrlsWithoutFailingList() {
+        for(url in listOf(null,"https://media.example/preview.mp4","http://media.example/x","https://user:pass@media.example/x","broken")) {
+            val item=JSONObject().put("id","p").put("name","Person")
+            if(url!=null)item.put("preview_video_url",url)
+            val data=JSONObject().put("items",org.json.JSONArray().put(item)).put("page",1).put("page_size",20).put("total",1)
+            assertEquals(if(url=="https://media.example/preview.mp4")url else null,LiveParsers.personas(data,1,20).items.single().previewVideoUrl)
+        }
+    }
     @Test fun rejectsStringBooleanAndUnknownBusinessCode() {
         assertNull(LiveParsers.strictBoolean(JSONObject("{\"is_new\":\"true\"}"), "is_new"))
         assertEquals(true, LiveParsers.strictBoolean(JSONObject("{\"is_new\":true}"), "is_new"))

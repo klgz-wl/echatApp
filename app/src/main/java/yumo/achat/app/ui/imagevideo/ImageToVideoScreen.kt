@@ -168,7 +168,6 @@ import yumo.achat.core.backend.StoreProduct
 import yumo.achat.core.backend.StoreCatalog
 import yumo.achat.core.backend.StoreUserInfo
 import yumo.achat.core.backend.TemplateLoadResult
-import yumo.achat.core.backend.VisualCategory
 import yumo.achat.core.backend.VisualGenerationTask
 import yumo.achat.core.backend.VisualTemplate
 import yumo.achat.core.backend.WalletTransaction
@@ -286,10 +285,8 @@ internal enum class TemplateSection {
     Image,
 }
 
-internal fun templateSortBy(section: TemplateSection, @Suppress("UNUSED_PARAMETER") selectedTab: Int): String =
+internal fun templateSortBy(section: TemplateSection): String =
     if (section == TemplateSection.Video) "hot" else "latest"
-
-internal fun shouldShowTemplateTabs(@Suppress("UNUSED_PARAMETER") section: TemplateSection): Boolean = true
 
 internal fun shouldShowTemplateBackendStatus(
     isLoading: Boolean,
@@ -325,18 +322,10 @@ internal data class AchatBackendUiState(
     val imagePaginationLoading: Boolean = false,
     val videoPaginationErrorMessage: String? = null,
     val imagePaginationErrorMessage: String? = null,
-    val videoCategories: List<VisualCategory> = emptyList(),
-    val imageCategories: List<VisualCategory> = emptyList(),
     val diamondBalanceKnown: Boolean = false,
 )
 
 internal fun AchatBackendUiState.liveAvailableBalance(): Long? = diamondBalance.toLong().takeIf { diamondBalanceKnown }
-
-internal fun AchatBackendUiState.templateCategories(section: TemplateSection): List<VisualCategory> =
-    if (section == TemplateSection.Video) videoCategories else imageCategories
-
-internal fun AchatBackendUiState.selectedTemplateCategoryId(section: TemplateSection, selectedTab: Int): String? =
-    templateCategories(section).getOrNull(selectedTab)?.id
 
 internal fun AchatBackendUiState.withTemplateLoadResult(
     modality: String,
@@ -761,7 +750,6 @@ private fun ImageToVideoHomeScreen(
             }
         }
     }
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var currentTemplate by rememberSaveable { mutableIntStateOf(1) }
     var isPlaying by rememberSaveable { mutableStateOf(true) }
     var selectedNavigation by rememberSaveable { mutableIntStateOf(0) }
@@ -988,7 +976,6 @@ private fun ImageToVideoHomeScreen(
     fun reloadTemplates(
         section: TemplateSection,
         sortBy: String,
-        categoryId: String? = backendState.selectedTemplateCategoryId(section, selectedTab),
         page: Int = 1,
         append: Boolean = false,
     ) {
@@ -1031,7 +1018,6 @@ private fun ImageToVideoHomeScreen(
                     repository.loadTemplates(
                         modality = modality,
                         sortBy = sortBy,
-                        categoryId = categoryId,
                         page = page,
                     )
                 }
@@ -1072,7 +1058,7 @@ private fun ImageToVideoHomeScreen(
         }
         reloadTemplates(
             section = section,
-            sortBy = templateSortBy(section, selectedTab),
+            sortBy = templateSortBy(section),
         )
     }
 
@@ -1096,7 +1082,7 @@ private fun ImageToVideoHomeScreen(
         if (!hasMore || loading || initialLoading) return
         reloadTemplates(
             section = section,
-            sortBy = templateSortBy(section, selectedTab),
+            sortBy = templateSortBy(section),
             page = page + 1,
             append = true,
         )
@@ -1362,14 +1348,13 @@ private fun ImageToVideoHomeScreen(
             )
         }
         selectedNavigation = route.selectedNavigation
-        selectedTab = 0
         currentTemplate = 1
         templateEdgeHintRes = null
         selectedResultTask = null
         destination = route.destination
         if ((navigationIndex == 1 || navigationIndex == 5) && previousNavigation == navigationIndex) {
             val section = if (navigationIndex == 1) TemplateSection.Image else TemplateSection.Video
-            reloadTemplates(section = section, sortBy = templateSortBy(section, selectedTab = 0))
+            reloadTemplates(section = section, sortBy = templateSortBy(section))
         }
     }
 
@@ -1387,7 +1372,6 @@ private fun ImageToVideoHomeScreen(
             )
         }
         selectedNavigation = route.selectedNavigation
-        selectedTab = 0
         currentTemplate = 1
         templateEdgeHintRes = null
         selectedResultTask = null
@@ -1460,12 +1444,11 @@ private fun ImageToVideoHomeScreen(
         destination = ImageToVideoDestination.Templates
     }
 
-    LaunchedEffect(selectedNavigation, backendState.videoCategories, backendState.imageCategories, backendState.isLoading) {
+    LaunchedEffect(selectedNavigation, backendState.isLoading) {
         if ((selectedNavigation == 1 || selectedNavigation == 5) && !backendState.isLoading) {
             val section = if (selectedNavigation == 1) TemplateSection.Image else TemplateSection.Video
-            selectedTab = selectedTab.coerceIn(0, backendState.templateCategories(section).lastIndex.coerceAtLeast(0))
             currentTemplate = 1
-            reloadTemplates(section, templateSortBy(section, selectedTab))
+            reloadTemplates(section, templateSortBy(section))
         }
     }
 
@@ -1662,8 +1645,6 @@ private fun ImageToVideoHomeScreen(
                 } else {
                     backendState.imageTemplateErrorMessage
                 },
-                videoCategories = homeData.videoCategories,
-                imageCategories = homeData.imageCategories,
             )
         } catch (_: TimeoutCancellationException) {
             if (attributionRuntime != null && gateTargetAtStart != attributionRuntime.currentGateTarget()) return@LaunchedEffect
@@ -2000,7 +1981,7 @@ private fun ImageToVideoHomeScreen(
             ImageToVideoDestination.Templates -> {
                 if (renderedNavigation == 6) {
                     LiveCatalogScreen(
-                        liveViewModel.personas.map { LivePersonaUi(it.id,it.name,it.avatarUrl,it.description,it.badge) },
+                        liveViewModel.personas.map { LivePersonaUi(it.id,it.name,it.avatarUrl,it.description,it.badge,it.previewVideoUrl) },
                         liveViewModel.loading, liveViewModel.error?.let { context.getString(R.string.live_request_error) },
                         liveViewModel.hasMore, emptyList(), null, onCategory = {},
                         refreshing = liveViewModel.refreshing, refreshRevision = liveViewModel.refreshRevision,
@@ -2041,29 +2022,10 @@ private fun ImageToVideoHomeScreen(
                             if (!ownsTaskSession()) throw CancellationException("Session changed")
                             records
                         },
-                        selectedTab = selectedTab,
                         currentTemplate = currentTemplate,
                         isPlaying = isPlaying && !showTemplateSubscription,
                         selectedNavigation = selectedNavigation,
                         homeTaskBadges = homeTaskBadges,
-                        onTabSelect = {
-                            selectedTab = it
-                            currentTemplate = 1
-                            templateEdgeHintRes = null
-                            val section = if (selectedNavigation == 1) TemplateSection.Image else TemplateSection.Video
-                            val sortBy = templateSortBy(section, it)
-                            reloadTemplates(section = section, sortBy = sortBy)
-                            analytics.track(
-                                name = "template_category_tab_click",
-                                parameters = mapOf(
-                                    "modality" to if (section == TemplateSection.Video) "video" else "image",
-                                    "tab_index" to it,
-                                    "category_id" to backendState.selectedTemplateCategoryId(section, it).orEmpty(),
-                                    "sort_by" to sortBy,
-                                ),
-                                userId = backendState.profileId,
-                            )
-                        },
                         onPlayToggle = { isPlaying = !isPlaying },
                         onMoveTemplate = ::moveTemplate,
                         onTemplatePageSelected = { page ->
@@ -2311,7 +2273,7 @@ private fun ImageToVideoHomeScreen(
                 status = when (topUpPaymentController.checkoutState) {
                     is TopUpCheckoutState.AwaitingPayment, TopUpCheckoutState.Launching -> context.getString(R.string.top_up_payment_waiting)
                     is TopUpCheckoutState.Failed -> (topUpPaymentController.checkoutState as? TopUpCheckoutState.Failed)?.let { failed ->
-                        failed.messageRes?.let { diagnosticString(context.getString(it,*failed.messageArgs.toTypedArray()),"E-602") }
+                        failed.messageRes?.let { diagnosticString(context.getString(it,*failed.messageArgs.toTypedArray()),topUpFailureDiagnosticCode(it)) }
                     } ?: context.getString(R.string.live_request_error)
                     else -> null
                 }, onSelect = topUpPaymentController::selectProduct,
@@ -2361,7 +2323,6 @@ private fun ImageToVideoHomeScreen(
 
 @Composable
 private fun TemplateBrowserScreen(
-    selectedTab: Int,
     currentTemplate: Int,
     isPlaying: Boolean,
     selectedNavigation: Int,
@@ -2374,7 +2335,6 @@ private fun TemplateBrowserScreen(
     purchaseState: TopUpPurchaseState,
     checkoutState: TopUpCheckoutState,
     isReconciling: Boolean,
-    onTabSelect: (Int) -> Unit,
     onPlayToggle: () -> Unit,
     onMoveTemplate: (TemplateFeedDirection, Int) -> Unit,
     onTemplatePageSelected: (Int) -> Unit,
@@ -2510,8 +2470,8 @@ private fun TemplateBrowserScreen(
         )
     }
     val exposureLifecycle = LocalLifecycleOwner.current.lifecycle
-    val exposedTemplates = remember(selectedNavigation, selectedTab) { mutableSetOf<String>() }
-    DisposableEffect(exposureLifecycle, selectedNavigation, selectedTab) {
+    val exposedTemplates = remember(selectedNavigation) { mutableSetOf<String>() }
+    DisposableEffect(exposureLifecycle, selectedNavigation) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) exposedTemplates.clear()
         }
@@ -2521,7 +2481,7 @@ private fun TemplateBrowserScreen(
             exposedTemplates.clear()
         }
     }
-    LaunchedEffect(selectedGenerationTemplate?.templateId, selectedTab, selectedNavigation, exposureLifecycle) {
+    LaunchedEffect(selectedGenerationTemplate?.templateId, selectedNavigation, exposureLifecycle) {
         exposureLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             selectedGenerationTemplate?.let { template ->
                 if (exposedTemplates.add(template.templateId)) {
@@ -2554,13 +2514,6 @@ private fun TemplateBrowserScreen(
         Header(section = section, diamondBalance = backendState.diamondBalance, onBalanceClick = onBalanceClick, isVip = backendState.isVip, onSubscription = onSubscription, onSettings = { onNavigationSelect(3) })
         AttributionProfileRetry(attributionProfileRetryRequired, onAttributionProfileRetry)
         Spacer(Modifier.height(8.dp))
-        if (shouldShowTemplateTabs(section)) {
-            CategoryTabs(
-                categories = backendState.templateCategories(section),
-                selectedTab = selectedTab,
-                onSelect = onTabSelect,
-            )
-        }
         TemplateBackendStatus(
             isLoading = templatesLoading,
             errorMessage = templateErrorMessage,
@@ -4713,8 +4666,8 @@ private fun TopUpPurchaseStatus(state: TopUpPurchaseState, checkoutState: TopUpC
         is TopUpCheckoutState.Failed -> TopUpInlineStatus(
             if (checkoutState.recoverySummary != null) diagnosticString(
                 (checkoutState.messageRes?.let { stringResource(it,*checkoutState.messageArgs.toTypedArray()) } ?: checkoutState.message) +
-                    "\n${checkoutState.recoverySummary}", "E-602",
-            ) else diagnosticString(checkoutState.messageRes?.let { stringResource(it,*checkoutState.messageArgs.toTypedArray()) } ?: checkoutState.message,"E-602"), AchatPink,
+                    "\n${checkoutState.recoverySummary}", topUpFailureDiagnosticCode(checkoutState.messageRes),
+            ) else diagnosticString(checkoutState.messageRes?.let { stringResource(it,*checkoutState.messageArgs.toTypedArray()) } ?: checkoutState.message,topUpFailureDiagnosticCode(checkoutState.messageRes)), AchatPink,
         )
         TopUpCheckoutState.Cancelled -> TopUpInlineStatus(stringResource(R.string.top_up_payment_cancelled), AchatMuted)
         TopUpCheckoutState.UserCancelled -> TopUpInlineStatus(
@@ -5578,19 +5531,6 @@ private fun Header(@Suppress("UNUSED_PARAMETER") section: TemplateSection, diamo
 }
 
 @Composable
-internal fun CategoryTabs(
-    categories: List<VisualCategory>, selectedTab: Int, onSelect: (Int) -> Unit,
-) {
-    if (categories.isEmpty()) return
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("catalog-category-tabs"),
-        horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-        categories.forEachIndexed { index, category ->
-            key(category.id) { CategoryTab(category.name, selectedTab == index) { onSelect(index) } }
-        }
-    }
-}
-
-@Composable
 private fun TemplateBackendStatus(
     isLoading: Boolean,
     errorMessage: String?,
@@ -5612,33 +5552,6 @@ private fun TemplateBackendStatus(
         fontSize = 9.sp,
         fontWeight = FontWeight.Medium,
     )
-}
-
-@Composable
-private fun CategoryTab(label: String, selected: Boolean, onClick: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .widthIn(min = 32.dp)
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            text = label,
-            color = if (selected) Color.White else AchatMuted,
-            fontSize = 14.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        )
-        Spacer(Modifier.height(6.dp))
-        Box(
-            Modifier
-                .width(if (selected) 25.dp else 0.dp)
-                .height(2.dp)
-                .background(
-                    Brush.horizontalGradient(listOf(AchatCyan, AchatPink)),
-                    RoundedCornerShape(2.dp),
-                ),
-        )
-    }
 }
 
 @Preview(widthDp = 375, heightDp = 812, showBackground = true)

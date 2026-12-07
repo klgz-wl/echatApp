@@ -13,7 +13,7 @@ interface LiveGateway {
     suspend fun request(method: String, path: String, body: JSONObject? = null): JSONObject
 }
 class LiveServiceException(val code: String, val httpStatus: Int = 0) : IllegalStateException(code)
-data class LivePersona(val id:String,val name:String,val avatarUrl:String?=null,val description:String?=null,val badge:String?=null,val categoryId:String?=null,val rating:Double?=null,val ratingCount:Long?=null)
+data class LivePersona(val id:String,val name:String,val avatarUrl:String?=null,val description:String?=null,val badge:String?=null,val categoryId:String?=null,val rating:Double?=null,val ratingCount:Long?=null,val previewVideoUrl:String?=null)
 data class LivePersonaPage(val items:List<LivePersona>,val page:Int,val pageSize:Int,val total:Long) { val hasMore get()=page.toLong()*pageSize<total }
 data class LiveGift(val id:String,val name:String,val price:Long,val scope:String,val icon:String?=null)
 data class LiveQuote(val quoteId:String,val revision:Long,val minutePrice:Long,val initialMinutes:Int,val timeCost:Long,val total:Long,val expiresAt:String)
@@ -47,7 +47,7 @@ object LiveParsers {
     fun personas(data:JSONObject,page:Int,pageSize:Int):LivePersonaPage {
         require(page>0&&pageSize>0&&number(data,"page")==page.toLong()&&number(data,"page_size")==pageSize.toLong())
         val total=number(data,"total")
-        val items=array(data,"items").map {p->LivePersona(string(p,"id"),string(p,"name"),optionalString(p,"avatar_url"),optionalString(p,"description"),optionalString(p,"badge"),optionalString(p,"category_id"),(p.opt("rating") as? Number)?.toDouble()?.takeIf{it.isFinite()&&it>=0},(p.opt("rating_count") as? Number)?.toLong()?.takeIf{it>=0})}
+        val items=array(data,"items").map {p->LivePersona(string(p,"id"),string(p,"name"),optionalString(p,"avatar_url"),optionalString(p,"description"),optionalString(p,"badge"),optionalString(p,"category_id"),(p.opt("rating") as? Number)?.toDouble()?.takeIf{it.isFinite()&&it>=0},(p.opt("rating_count") as? Number)?.toLong()?.takeIf{it>=0},optionalString(p,"preview_video_url")?.let{runCatching{https(it)}.getOrNull()})}
         require(items.size<=pageSize&&total>=items.size&&items.distinctBy{it.id}.size==items.size)
         require(items.isNotEmpty()||(page-1L)*pageSize>=total)
         return LivePersonaPage(items,page,pageSize,total)
