@@ -318,9 +318,16 @@ internal class CoreTopUpPaymentController(
             try {
                 sessions.synchronize()
                 val current = sessions.current?.takeIf { it.epoch == expectedEpoch } ?: return@launch
-                val owned = ownedTopUpPaymentState(payments.state.value, current)
-                val record = owned.record
-                val replacing=record!=null && selectedProductId!=record.productId && allowsUnconfirmedTopUpSelection(owned)
+                var owned = ownedTopUpPaymentState(payments.state.value, current)
+                var record = owned.record
+                var replacing=record!=null && selectedProductId!=record.productId && allowsUnconfirmedTopUpSelection(owned)
+                if (record != null && shouldStartFreshOfficialPreparation(owned, selectedProductId)) {
+                    if (payments.releaseUnconfirmedSelectionAwait(record.key, current.epoch)) {
+                        record = null
+                        replacing = true
+                        owned = PaymentViewState(epoch = current.epoch)
+                    }
+                }
                 if (!replacing && record != null && canExplicitlyResumeOfficial(owned,current,selectedProductId,lease?.allowed()==true)) {
                     val capturedLease=requireNotNull(lease)
                     orderPresentations[record.key]=capturedLease

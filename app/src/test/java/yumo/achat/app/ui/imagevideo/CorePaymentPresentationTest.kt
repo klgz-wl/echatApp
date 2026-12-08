@@ -103,6 +103,28 @@ class CorePaymentPresentationTest {
     }
 
     @Test
+    fun `same pack retries fresh after Play preparation failed before launch`() {
+        val state = PaymentViewState(
+            epoch = "epoch",
+            record = PaymentRecord(
+                key = "key", userId = "user", productId = "pack", source = "main", orderId = "order",
+                productType = "diamond", stage = PaymentStage.OFFICIAL_READY,
+                initialized = yumo.achat.core.payment.InitializedPayment("order", "official", "google_play", "sdk"),
+                error = "official_preparation_failed", officialLaunchRequiresUserAction = true,
+                officialPreparationStage = "BILLING_INITIALIZATION", officialPreparationCode = 3,
+            ),
+        )
+        assertTrue(shouldStartFreshOfficialPreparation(state, "pack"))
+        assertFalse(shouldStartFreshOfficialPreparation(state, "other"))
+        assertFalse(shouldStartFreshOfficialPreparation(state.copy(record = state.record!!.copy(
+            officialSdkLaunchAccepted = true,
+        )), "pack"))
+        assertFalse(shouldStartFreshOfficialPreparation(state.copy(record = state.record!!.copy(
+            officialPurchasePending = true,
+        )), "pack"))
+    }
+
+    @Test
     fun `active stage with visible error cannot replace an unconfirmed purchase`() {
         listOf(
             PaymentStage.CREATING,

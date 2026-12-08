@@ -56,3 +56,5 @@ description: Diagnose or change Zorv diamond checkout, Play purchase evidence, b
 ## Historical official timeout migration
 - A historical official TIMED_OUT record is an unknown callback result, not evidence of Play cancellation. Loading must normalize it to UNCERTAIN with officialResultUnconfirmed=true and payment_unconfirmed when no actual officialPurchasePending evidence exists, so the first cold restore can detach selection under the replacement policy.
 - Actual pending receipts retain pending protection through migration. Preserve original request/order and SDK evidence; detached known orders reconcile read-only, credit/revenue once on authoritative fulfillment and never replace a newer foreground order.
+
+- If a current official order is OFFICIAL_READY with explicit preparation failure, no SDK acceptance, and no openedAt, a same-product retry must release that old foreground intent and create a new business order so backend routing changes (such as enabling PAYU) take effect. Same-product retry continues to resume an old order only when the checkout actually launched or there is store/payment evidence.
