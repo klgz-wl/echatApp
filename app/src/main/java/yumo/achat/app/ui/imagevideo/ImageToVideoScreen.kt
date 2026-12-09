@@ -777,6 +777,7 @@ private fun ImageToVideoHomeScreen(
     val liveViewModel: LiveFeatureViewModel = viewModel()
     val liveMenuEnabled = authViewModel.shortMenuAccess.isB
     var liveSheetId by remember(startupSession.userId, startupSession.epoch) { mutableStateOf<String?>(null) }
+    var externalCheckoutActive by remember(startupSession.userId, startupSession.epoch) { mutableStateOf(false) }
     var liveSheetOrderKey by remember { mutableStateOf<String?>(null) }
     var liveSheetRefresh by remember { mutableIntStateOf(0) }
     val dramaOwnerKey = "${startupSession.userId}:${startupSession.epoch}:$homeGateRevision"
@@ -1789,15 +1790,28 @@ private fun ImageToVideoHomeScreen(
     LaunchedEffect(topUpPaymentController.thirdPartyLaunchSerial) {
         val route = topUpPaymentController.claimThirdPartyLaunch() ?: return@LaunchedEffect
         if (route.openMode == "external_browser") {
+            // Some device browsers use a non-fullscreen activity window. Hide the
+            // live recharge sheet while the external checkout is in the foreground.
+            externalCheckoutActive = true
             val opened = runCatching {
                 localContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(route.paymentUrl)))
             }.isSuccess
             if (!opened) {
+                externalCheckoutActive = false
                 topUpPaymentController.onCheckoutLaunchError("Unable to open checkout")
                 return@LaunchedEffect
             }
         }
         topUpPaymentController.openThirdParty(route)
+    }
+
+    LaunchedEffect(topUpPaymentController.checkoutState, externalCheckoutActive) {
+        val terminal = topUpPaymentController.checkoutState is TopUpCheckoutState.Failed ||
+            topUpPaymentController.checkoutState == TopUpCheckoutState.Cancelled ||
+            topUpPaymentController.checkoutState == TopUpCheckoutState.UserCancelled ||
+            topUpPaymentController.checkoutState == TopUpCheckoutState.TimedOut ||
+            topUpPaymentController.checkoutState is TopUpCheckoutState.Succeeded
+        if (externalCheckoutActive && terminal) externalCheckoutActive = false
     }
 
     LaunchedEffect(topUpPaymentController.successSerial) {
@@ -2252,14 +2266,16 @@ private fun ImageToVideoHomeScreen(
                         liveSheetId == sheet && liveViewModel.room === controller
                     }
                 }
-            }, rechargeVisible = liveSheetId != null, rating = liveViewModel.selectedPersona?.rating?.toString(),
+            }, rechargeVisible = liveSheetId != null || externalCheckoutActive, rating = liveViewModel.selectedPersona?.rating?.toString(),
                 ratingCount = liveViewModel.selectedPersona?.ratingCount, source = liveEntrySource,
                 availableBalance = backendState.liveAvailableBalance())
         }
-        if (liveSheetId != null && liveViewModel.room != null) {
+        if (liveSheetId != null && !externalCheckoutActive && liveViewModel.room != null) {
             val controller = liveViewModel.room!!
             val catalog = topUpState.catalog
             LiveRechargeSheet(
+                checkoutVisible = topUpPaymentController.checkoutVisible &&
+                    (topUpPaymentController.state as? TopUpPurchaseState.ThirdPartyReady)?.openMode == "webview",
                 products = catalog?.products.orEmpty().filter { it.canDisplayForPurchase(catalog?.userInfo) }.mapIndexed { index, product ->
                     val pack = product.toCreditPackPresentation(catalog?.userInfo,index)
                     LiveRechargeProductUi(pack.id,pack.credits.toLong(),(pack.bonus?:0).toLong(),pack.price)

@@ -174,15 +174,22 @@ internal class CoreTopUpPaymentController(
     private var userInfo: StoreUserInfo? = null
     private var coreState: PaymentViewState = PaymentViewState()
     private var purchaseState: CoinPurchaseState = CoinPurchaseState()
+    /** A previous pack's terminal Play result must not reappear after selection changes. */
+    private var ignoredPurchaseRevision: Long = -1L
     private var lastSuccessKey: String? = null
     private val thirdPartyLaunchGate = ThirdPartyLaunchGate()
     private val browserReturn = BrowserReturnController()
 
+    private fun purchaseStateForUi(next: CoinPurchaseState): CoinPurchaseState =
+        next.takeUnless { it.revision <= ignoredPurchaseRevision } ?: CoinPurchaseState()
+
     init {
         scope.launch { router.busy.collect { updateOperationBusy() } }
         scope.launch { sessions.state.collect {
+            if (it == null || it.epoch != coreState.epoch) ignoredPurchaseRevision = -1L
             coreState = ownedTopUpPaymentState(payments.state.value, it)
-            purchaseState = purchases.state.value.takeIf { purchase -> it != null && purchase.epoch == it.epoch } ?: CoinPurchaseState()
+            purchaseState = purchases.state.value.let(::purchaseStateForUi)
+                .takeIf { purchase -> it != null && purchase.epoch == it.epoch } ?: CoinPurchaseState()
             checkoutVisible = coreState.checkoutVisible
             productSelectionLocked = locksTopUpProductSelection(coreState, purchaseState, it?.userId)
             state = visibleTopUpPaymentState(coreState,selectedProductId).toTopUpPurchaseState()
@@ -192,7 +199,8 @@ internal class CoreTopUpPaymentController(
         scope.launch {
             payments.state.collect { raw ->
                 val next = ownedTopUpPaymentState(raw, sessions.current)
-                purchaseState = purchases.state.value.takeIf { sessions.current != null && it.epoch == sessions.current?.epoch } ?: CoinPurchaseState()
+                purchaseState = purchaseStateForUi(purchases.state.value)
+                    .takeIf { sessions.current != null && it.epoch == sessions.current?.epoch } ?: CoinPurchaseState()
                 if (requestsThirdPartyLaunch(coreState, next)) thirdPartyLaunchSerial += 1
                 val nextKey = next.record?.key
                 preparingPresentation?.let { lease ->
@@ -206,7 +214,7 @@ internal class CoreTopUpPaymentController(
                 checkoutVisible = next.checkoutVisible
                 fulfilledBillingPurchaseEpoch(next, purchaseState)?.let { epoch ->
                     purchases.backendFulfilled(epoch)
-                    purchaseState = purchases.state.value
+                    purchaseState = purchaseStateForUi(purchases.state.value)
                 }
                 productSelectionLocked = locksTopUpProductSelection(next, purchaseState, sessions.current?.userId)
                 if (shouldAdoptPaymentProduct(previousKey, next, productSelectionLocked)) {
@@ -231,10 +239,11 @@ internal class CoreTopUpPaymentController(
         }
         scope.launch {
             purchases.state.collect { next ->
-                purchaseState = if(sessions.current != null && next.epoch == sessions.current?.epoch) next else CoinPurchaseState()
+                purchaseState = purchaseStateForUi(next)
+                    .takeIf { sessions.current != null && it.epoch == sessions.current?.epoch } ?: CoinPurchaseState()
                 fulfilledBillingPurchaseEpoch(coreState, next)?.let { epoch ->
                     purchases.backendFulfilled(epoch)
-                    purchaseState = purchases.state.value
+                    purchaseState = purchaseStateForUi(purchases.state.value)
                 }
                 productSelectionLocked = locksTopUpProductSelection(coreState, purchaseState, sessions.current?.userId)
                 checkoutState = visibleTopUpPaymentState(coreState,selectedProductId).toTopUpCheckoutState(purchaseState)
@@ -277,12 +286,23 @@ internal class CoreTopUpPaymentController(
 
     fun selectProduct(productId: String?) {
         if (productSelectionLocked || operationBusy) return
+        val previousProductId = selectedProductId
         selectedProductId = productId?.takeIf(products::containsKey)
+        if (selectedProductId != null && selectedProductId != previousProductId) {
+            ignoredPurchaseRevision = maxOf(ignoredPurchaseRevision, purchaseState.revision)
+            purchaseState = CoinPurchaseState()
+            state = TopUpPurchaseState.Idle
+            checkoutState = TopUpCheckoutState.Idle
+        }
         val old = coreState.record ?: return
         val epoch = sessions.current?.epoch ?: return
         if (selectedProductId == null || old.productId == selectedProductId || !allowsUnconfirmedTopUpSelection(coreState)) return
 
-        orderPresentations.remove(old.key)?.revoke()
+        val previousPresentation = orderPresentations[old.key]
+        if (previousPresentation != null && previousPresentation === livePresentation) {
+            livePresentation = previousPresentation.successor()
+        }
+        previousPresentation?.revoke()
         preparingPresentation = null
         preparationBaselineKey = null
         browserReturn.clear()

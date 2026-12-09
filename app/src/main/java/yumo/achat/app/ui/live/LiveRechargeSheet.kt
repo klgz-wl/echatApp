@@ -35,10 +35,14 @@ import yumo.achat.app.ui.theme.*
 @Composable
 internal fun LiveRechargeSheet(products: List<LiveRechargeProductUi>, selectedId: String?, loading: Boolean,
     busy: Boolean, error: String?, status: String?, onSelect: (String) -> Unit, onBuy: () -> Unit,
-    onClose: () -> Unit, onRetry: () -> Unit, selectionLocked: Boolean = false, checkStatus: Boolean = false) {
+    onClose: () -> Unit, onRetry: () -> Unit, selectionLocked: Boolean = false, checkStatus: Boolean = false,
+    checkoutVisible: Boolean = false) {
     val shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
     val cyan = Color(0xFF00F2FE)
     var expanded by rememberSaveable { mutableStateOf(false) }
+    // The modal has its own window and would cover an in-Activity checkout WebView.
+    // Keep composition state and ownership while temporarily removing that window.
+    if (checkoutVisible) return
     // Keep a restored or locked selection visible even when the list is collapsed.
     val visible = if (expanded || products.size <= 3) products else {
         val selected = products.firstOrNull { it.id == selectedId }
