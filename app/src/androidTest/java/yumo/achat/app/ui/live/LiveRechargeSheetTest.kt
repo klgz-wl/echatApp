@@ -10,6 +10,22 @@ import org.junit.Test
 
 class LiveRechargeSheetTest {
  @get:Rule val compose=createComposeRule()
+ @Test fun checkoutHidesModalAndRestoresExpandedPackagesWithoutDismissal() {
+  val checkout=mutableStateOf(false);var closes=0;var buys=0
+  val products=(1..5).map{LiveRechargeProductUi("p$it",it*100L,0,"USD $it.99")}
+  compose.setContent { MaterialTheme {
+   LiveRechargeSheet(products,"p1",false,false,null,null,{}, {buys++},{closes++},{},checkoutVisible=checkout.value)
+  } }
+  compose.onNodeWithText("Show more packages").performClick()
+  compose.onNodeWithText("USD 4.99").performScrollTo().assertIsDisplayed()
+  compose.runOnIdle {checkout.value=true}
+  compose.onNodeWithText("Not Enough Tokens!").assertDoesNotExist()
+  compose.onNodeWithText("CHECK PAYMENT STATUS").assertDoesNotExist()
+  compose.runOnIdle {assertEquals(0,closes);assertEquals(0,buys);checkout.value=false}
+  compose.onNodeWithText("Not Enough Tokens!").assertIsDisplayed()
+  compose.onNodeWithText("Show fewer packages").assertExists()
+  compose.onNodeWithText("USD 4.99").assertExists()
+ }
  @Test fun realPackagesExpandAndSelectedProductRemainsVisibleWhenCollapsed() {
   val products=(1..5).map{LiveRechargeProductUi("p$it",it*100L,if(it==5)50 else 0,"USD $it.99")}
   val selected=mutableStateOf("p5");var purchases=0

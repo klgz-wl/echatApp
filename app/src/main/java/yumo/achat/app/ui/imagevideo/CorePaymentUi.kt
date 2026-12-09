@@ -49,6 +49,20 @@ internal data class CorePaymentPresentation(
 internal fun allowsUnconfirmedTopUpSelection(state: PaymentViewState): Boolean =
     yumo.achat.core.payment.allowsUnconfirmedPaymentReplacement(state)
 
+/** A failed official preparation never opened Play; retrying the same pack must re-route. */
+internal fun shouldStartFreshOfficialPreparation(state: PaymentViewState, selectedProductId: String?): Boolean {
+    val record = state.record ?: return false
+    return selectedProductId == record.productId &&
+        record.initialized?.channelType == "official" &&
+        record.stage == PaymentStage.OFFICIAL_READY &&
+        record.officialLaunchRequiresUserAction &&
+        !record.officialSdkLaunchAccepted &&
+        !record.officialPurchasePending &&
+        record.openedAt == null &&
+        record.error == "official_preparation_failed" &&
+        allowsUnconfirmedTopUpSelection(state)
+}
+
 /** Hide detached/changed-amount identity without deleting original-order evidence. */
 internal fun visibleTopUpPaymentState(state:PaymentViewState,selectedProductId:String?):PaymentViewState =
     if(state.record?.selectionReleased==true || (selectedProductId!=null && state.record?.productId!=selectedProductId && allowsUnconfirmedTopUpSelection(state)))

@@ -4,6 +4,10 @@ description: Diagnose or change Zorv diamond checkout, Play purchase evidence, b
 ---
 # Diamond checkout confirmation
 
+- Replacing a selected amount must revoke the old order's presentation lease while renewing the still-visible purchase entry with an independent lease. Preserve the original entry validity predicate and sheet identity; never renew an already revoked/hidden entry. Otherwise clearing old-order authority silently disables Continue for the new pack.
+
+- Live recharge ModalBottomSheet is a separate window above in-Activity checkout WebView. Suspend its modal while third-party WebView checkout is visible; preserve sheet identity, presentation lease, selection and original-order reconciliation. Resume the same sheet on checkout close/error/expiry without invoking recharge dismissal or creating another order. Verify modal absence and return-state retention with emulator UI coverage; never submit payment for layout validation.
+
 - Keep single purchase owner, original order/amount/idempotency, account/epoch guards and success/revenue dedupe. Payment success requires authoritative paid+fulfilled; SDK purchase or consume alone never means diamonds credited.
 - Returning from Play is a lifecycle fact, not missing-result evidence. Do not mark a normal active checkout unconfirmed after a fixed 1.5s grace. Resume may query the captured original order read-only; retain existing bounded missing-callback timeout and explicit failure/cancellation/recovery paths.
 - Preserve explicit receipt evidence separately from CoinPurchaseStatus.AWAITING_FULFILLMENT: cancellation after SDK launch may also use that status. Set store-purchase-confirmed evidence only for a real PURCHASED result; SDK launch accepted/BUSY/coroutine cancellation do not prove purchase.
@@ -56,3 +60,5 @@ description: Diagnose or change Zorv diamond checkout, Play purchase evidence, b
 ## Historical official timeout migration
 - A historical official TIMED_OUT record is an unknown callback result, not evidence of Play cancellation. Loading must normalize it to UNCERTAIN with officialResultUnconfirmed=true and payment_unconfirmed when no actual officialPurchasePending evidence exists, so the first cold restore can detach selection under the replacement policy.
 - Actual pending receipts retain pending protection through migration. Preserve original request/order and SDK evidence; detached known orders reconcile read-only, credit/revenue once on authoritative fulfillment and never replace a newer foreground order.
+
+- If a current official order is OFFICIAL_READY with explicit preparation failure, no SDK acceptance, and no openedAt, a same-product retry must release that old foreground intent and create a new business order so backend routing changes (such as enabling PAYU) take effect. Same-product retry continues to resume an old order only when the checkout actually launched or there is store/payment evidence.
