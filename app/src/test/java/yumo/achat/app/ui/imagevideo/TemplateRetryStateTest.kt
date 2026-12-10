@@ -9,6 +9,22 @@ import yumo.achat.core.backend.TemplateLoadResult
 import yumo.achat.core.backend.VisualTemplate
 
 class TemplateRetryStateTest {
+    @Test fun `entering video refresh keeps the displayed video until replacement`() {
+        val video=template("retained")
+        val original=AchatBackendUiState(videoTemplates=listOf(video),videoTemplatePage=3,videoTemplatesHasMore=true,
+            videoTemplateErrorMessage="old failure",videoTemplatesLoading=false)
+        val loading=original.withTemplateLoadStarted(TemplateSection.Video)
+        assertEquals(listOf(video),loading.videoTemplates)
+        assertEquals(3,loading.videoTemplatePage)
+        assertTrue(loading.videoTemplatesHasMore)
+        assertTrue(loading.videoTemplatesLoading)
+        assertNull(loading.videoTemplateErrorMessage)
+        val failed=loading.withTemplateLoadResult("video",TemplateLoadResult(emptyList(),"HTTP 503"))
+        assertEquals(listOf(video),failed.videoTemplates)
+        assertEquals(3,failed.videoTemplatePage)
+        assertTrue(failed.videoTemplatesHasMore)
+    }
+
     @Test
     fun `unfiltered template catalogs use modality default sort`() {
         assertEquals("hot", templateSortBy(TemplateSection.Video))

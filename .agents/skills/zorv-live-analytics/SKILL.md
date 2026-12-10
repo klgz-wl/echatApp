@@ -26,3 +26,7 @@ description: Implement or review Zorv live product analytics, event routing, roo
 ## My menu design override
 
 - User confirms the UI prototype has no Live Streaming History entry. Omit MeMenuEntry.LiveHistory from the visible My menu while retaining existing replay/history implementation and routing for future explicit use. Keep short-drama WatchHistory and all other existing menu entries/order unchanged. This supersedes the reference document's visible My history-entry requirement.
+
+## Live catalog card label
+
+- Home live cards and Live catalog cards share the same translucent rounded LIVE label with a red dot. Catalog labels sit at the top start above cover/preview/gradient, independently of optional top-end persona badges. This presentation adds no analytics or playback behavior.
