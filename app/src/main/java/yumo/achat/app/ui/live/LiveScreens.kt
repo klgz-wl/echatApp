@@ -118,6 +118,7 @@ internal fun LiveCatalogScreen(items:List<LivePersonaUi>,loading:Boolean,error:S
        LiveCatalogPreview(url,onFailed={failedPreviews=failedPreviews+"${item.id}:$url"},modifier=Modifier.fillMaxSize())
       }
       Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent,AchatDeepNavy))))
+      LiveCardBadge(Modifier.align(Alignment.TopStart).padding(16.dp))
       item.badge?.takeIf{it.isNotBlank()}?.let { badge -> Text(badge,Modifier.align(Alignment.TopEnd).padding(10.dp).clip(CircleShape).background(AchatPink).padding(horizontal=10.dp,vertical=3.dp),color=Color.White,fontSize=10.sp,fontWeight=FontWeight.Bold) }
       Column(Modifier.align(Alignment.BottomStart).padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
        Text(item.name,color=Color.White,fontSize=14.sp,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -226,5 +227,16 @@ internal fun LivePrivateUnavailableDialog(onClose:()->Unit) {
      modifier=Modifier.padding(horizontal=8.dp).padding(bottom=24.dp))
    }
   }
+ }
+}
+
+@Composable
+internal fun LiveCardBadge(modifier: Modifier = Modifier) {
+ Row(modifier.clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = .2f))
+  .border(1.dp, Color.White.copy(alpha = .5f), RoundedCornerShape(12.dp))
+  .padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+  Box(Modifier.size(6.dp).background(Color(0xFFFF304B), CircleShape))
+  Spacer(Modifier.width(4.dp))
+  Text(stringResource(R.string.live_menu), color = Color.White, fontSize = 12.sp)
  }
 }

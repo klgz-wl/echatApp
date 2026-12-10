@@ -1,5 +1,6 @@
 package yumo.achat.app.ui.imagevideo
 
+import yumo.achat.app.ui.theme.AchatSurface
 import yumo.achat.app.ui.live.*
 import yumo.achat.core.live.*
 
@@ -326,6 +327,25 @@ internal data class AchatBackendUiState(
 )
 
 internal fun AchatBackendUiState.liveAvailableBalance(): Long? = diamondBalance.toLong().takeIf { diamondBalanceKnown }
+
+internal fun AchatBackendUiState.withTemplateLoadStarted(section:TemplateSection,append:Boolean=false):AchatBackendUiState = when(section) {
+    TemplateSection.Video -> if (append) {
+        copy(videoPaginationLoading = true, videoPaginationErrorMessage = null)
+    } else copy(
+        videoTemplatesLoading = true,
+        videoTemplateErrorMessage = null,
+        videoPaginationLoading = false,
+        videoPaginationErrorMessage = null,
+    )
+    TemplateSection.Image -> if (append) {
+        copy(imagePaginationLoading = true, imagePaginationErrorMessage = null)
+    } else copy(
+        imageTemplatesLoading = true,
+        imageTemplateErrorMessage = null,
+        imagePaginationLoading = false,
+        imagePaginationErrorMessage = null,
+    )
+}
 
 internal fun AchatBackendUiState.withTemplateLoadResult(
     modality: String,
@@ -751,7 +771,6 @@ private fun ImageToVideoHomeScreen(
         }
     }
     var currentTemplate by rememberSaveable { mutableIntStateOf(1) }
-    var isPlaying by rememberSaveable { mutableStateOf(true) }
     var selectedNavigation by rememberSaveable { mutableIntStateOf(0) }
     var homeHasBeenOpened by rememberSaveable { mutableStateOf(selectedNavigation == 0) }
     val renderedNavigation=if(selectedNavigation==6 && !authViewModel.shortMenuAccess.isB) 0 else resolvedBottomNavigationIndex(selectedNavigation,shortMenuEnabled)
@@ -987,26 +1006,7 @@ private fun ImageToVideoHomeScreen(
             TemplateSection.Video -> ++videoTemplateRequestSerial
             TemplateSection.Image -> ++imageTemplateRequestSerial
         }
-        backendState = when (section) {
-            TemplateSection.Video -> if (append) {
-                backendState.copy(videoPaginationLoading = true, videoPaginationErrorMessage = null)
-            } else backendState.copy(
-                videoTemplates = emptyList(),
-                videoTemplatesLoading = true,
-                videoTemplatePage = 1,
-                videoTemplatesHasMore = false,
-                videoPaginationErrorMessage = null,
-            )
-            TemplateSection.Image -> if (append) {
-                backendState.copy(imagePaginationLoading = true, imagePaginationErrorMessage = null)
-            } else backendState.copy(
-                imageTemplates = emptyList(),
-                imageTemplatesLoading = true,
-                imageTemplatePage = 1,
-                imageTemplatesHasMore = false,
-                imagePaginationErrorMessage = null,
-            )
-        }
+        backendState = backendState.withTemplateLoadStarted(section,append)
         val jobIndex = if (section == TemplateSection.Video) 0 else 1
         templateRequestJobs[jobIndex]?.cancel()
         templateRequestJobs[jobIndex] = screenScope.launch {
@@ -1387,7 +1387,6 @@ private fun ImageToVideoHomeScreen(
     fun openTemplateSubscription(template: SelectedGenerationTemplate) {
         subscriptionEntrySource = if (template.modality == "image") "image_template_vip" else "video_template_vip"
         showTemplateSubscription = true
-        isPlaying = false
     }
 
     fun useTemplate(template: SelectedGenerationTemplate?) {
@@ -1448,7 +1447,6 @@ private fun ImageToVideoHomeScreen(
     LaunchedEffect(selectedNavigation, backendState.isLoading) {
         if ((selectedNavigation == 1 || selectedNavigation == 5) && !backendState.isLoading) {
             val section = if (selectedNavigation == 1) TemplateSection.Image else TemplateSection.Video
-            currentTemplate = 1
             reloadTemplates(section, templateSortBy(section))
         }
     }
@@ -2037,10 +2035,9 @@ private fun ImageToVideoHomeScreen(
                             records
                         },
                         currentTemplate = currentTemplate,
-                        isPlaying = isPlaying && !showTemplateSubscription,
+                        isPlaying = !showTemplateSubscription,
                         selectedNavigation = selectedNavigation,
                         homeTaskBadges = homeTaskBadges,
-                        onPlayToggle = { isPlaying = !isPlaying },
                         onMoveTemplate = ::moveTemplate,
                         onTemplatePageSelected = { page ->
                             currentTemplate = page
@@ -2351,7 +2348,6 @@ private fun TemplateBrowserScreen(
     purchaseState: TopUpPurchaseState,
     checkoutState: TopUpCheckoutState,
     isReconciling: Boolean,
-    onPlayToggle: () -> Unit,
     onMoveTemplate: (TemplateFeedDirection, Int) -> Unit,
     onTemplatePageSelected: (Int) -> Unit,
     onTemplateExpose: (SelectedGenerationTemplate, Int) -> Unit,
@@ -2463,11 +2459,6 @@ private fun TemplateBrowserScreen(
     val selectedTemplateIndex = if (templates.isEmpty()) 0 else (currentTemplate - 1) % templates.size
     val selectedTemplate = templates.getOrNull(selectedTemplateIndex)
     val navigationTotal = templates.size
-    val videoPreloadTargets = if (section == TemplateSection.Video) {
-        templates.videoPreviewPreloadTargets(selectedTemplateIndex)
-    } else {
-        emptyList()
-    }
     val nearbyImageUrls = templates.nearbyImagePreviewUrls(selectedTemplateIndex)
     val selectedGenerationTemplate = selectedTemplate?.let { template ->
         val previewMedia = template.toPreviewMedia()
@@ -2519,23 +2510,17 @@ private fun TemplateBrowserScreen(
             onLoadMoreTemplates(section)
         }
     }
-    TemplateMediaPreloader(videoTargets = videoPreloadTargets, imageUrls = nearbyImageUrls)
+    TemplateMediaPreloader(videoTargets = emptyList(), imageUrls = nearbyImageUrls)
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .background(Color(0xFF070613)),
     ) {
-        Header(section = section, diamondBalance = backendState.diamondBalance, onBalanceClick = onBalanceClick, isVip = backendState.isVip, onSubscription = onSubscription, onSettings = { onNavigationSelect(3) })
+        ZorvBrandHeader(backendState.diamondBalance, backendState.isVip, { onNavigationSelect(3) }, onSubscription, onBalanceClick)
         AttributionProfileRetry(attributionProfileRetryRequired, onAttributionProfileRetry)
-        Spacer(Modifier.height(8.dp))
-        TemplateBackendStatus(
-            isLoading = templatesLoading,
-            errorMessage = templateErrorMessage,
-            selectedTemplate = selectedTemplate,
-        )
-        Spacer(Modifier.height(7.dp))
+        Box(Modifier.fillMaxWidth().weight(1f)) {
         TemplateFeedPager(
             templates = templates,
             currentTemplate = currentTemplate,
@@ -2543,21 +2528,22 @@ private fun TemplateBrowserScreen(
             errorMessage = templateErrorMessage,
             onRetry = { onTemplateRetry(section) },
             isPlaying = isPlaying,
-            onPlayToggle = onPlayToggle,
             onMoveTemplate = { direction -> onMoveTemplate(direction, navigationTotal) },
             onTemplatePageSelected = onTemplatePageSelected,
             edgeHint = edgeHint,
             onEdgeHintDismiss = onEdgeHintDismiss,
             homeTaskBadges = homeTaskBadges,
-            modifier = Modifier.fillMaxWidth().weight(1f),
+            onUse = { template -> onUseTemplate(template.homeGenerationTemplate()?.copy(
+                source = if(section == TemplateSection.Image) "image" else "video",
+                modality = if(section == TemplateSection.Image) "image" else "video")) },
+            modifier = Modifier.fillMaxSize(),
         )
-        Spacer(Modifier.height(12.dp))
         when {
             paginationLoading -> Text(
                 text = stringResource(R.string.template_loading_more),
                 color = AchatCyan,
                 fontSize = 10.sp,
-                modifier = Modifier.align(Alignment.CenterHorizontally),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
             )
             !paginationErrorMessage.isNullOrBlank() -> Text(
                 text = paginationErrorMessage,
@@ -2565,37 +2551,35 @@ private fun TemplateBrowserScreen(
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp)
                     .clickable { onLoadMoreTemplates(section) }
                     .padding(6.dp),
             )
         }
-        TemplateButton(
-            enabled = selectedGenerationTemplate != null,
-            onClick = { onUseTemplate(selectedGenerationTemplate) },
-        )
-        Spacer(Modifier.height(12.dp))
+        }
         BottomNavigation(
             selectedIndex = selectedNavigation,
             onSelect = onNavigationSelect,
+            fullBleed = true,
         )
     }
 }
 
 @Composable
-private fun TemplateFeedPager(
+internal fun TemplateFeedPager(
     templates: List<VisualTemplate>,
     currentTemplate: Int,
     isLoading: Boolean,
     errorMessage: String?,
     onRetry: () -> Unit,
     isPlaying: Boolean,
-    onPlayToggle: () -> Unit,
     onMoveTemplate: (TemplateFeedDirection) -> Unit,
     onTemplatePageSelected: (Int) -> Unit,
     edgeHint: TransientMessage?,
     onEdgeHintDismiss: (Long) -> Unit,
     homeTaskBadges: List<HomeTaskStatusBadge>,
+    onUse: (VisualTemplate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (templates.isEmpty()) {
@@ -2614,7 +2598,6 @@ private fun TemplateFeedPager(
         return
     }
 
-    val scope = rememberCoroutineScope()
     val pagerPageCount = templatePagerPageCount(templates.size)
     val initialPage = templatePagerInitialPage(templates.size, currentTemplate)
     val pagerState = rememberPagerState(initialPage = initialPage) { pagerPageCount }
@@ -2636,6 +2619,24 @@ private fun TemplateFeedPager(
         }
     }
 
+    val context=LocalContext.current
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val buffer=remember {HomeTemplateVideoBuffer(context)}
+    var foreground by remember(lifecycle) {mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
+    DisposableEffect(lifecycle) {
+        val observer=LifecycleEventObserver {_,_->foreground=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)}
+        lifecycle.addObserver(observer)
+        onDispose {lifecycle.removeObserver(observer)}
+    }
+    DisposableEffect(buffer) {onDispose {buffer.close()}}
+    val prepareEnabled=foreground && isPlaying
+    val currentPage=pagerState.currentPage
+    val currentMedia=templates[Math.floorMod(currentPage,templates.size)].toPreviewMedia()
+    var startupSettled by remember(currentPage,currentMedia,prepareEnabled) {mutableStateOf(currentMedia !is TemplatePreviewMedia.RemoteVideo)}
+    LaunchedEffect(currentPage,currentMedia,prepareEnabled) {if(prepareEnabled){delay(3000);startupSettled=true}}
+    androidx.compose.runtime.SideEffect {
+        buffer.updateWindow(if(prepareEnabled)templatePlaybackWindow(templates,currentPage,startupSettled) else emptyList(),currentPage)
+    }
     Box(modifier = modifier) {
         VerticalPager(
             state = pagerState,
@@ -2645,34 +2646,19 @@ private fun TemplateFeedPager(
         ) { page ->
             val templateIndex = Math.floorMod(page, templates.size)
             val template = templates[templateIndex]
-            HeroCard(
-                videoPlaybackEnabled = page == pagerState.currentPage,
-                currentPage = templateIndex + 1,
-                totalPages = templates.size,
-                durationSeconds = template.durationSeconds.takeIf { it > 0 } ?: 5,
-                previewMedia = template.toPreviewMedia(),
-                vip = template.vip,
-                isPlaying = shouldPlayTemplatePage(
-                    page = page,
-                    currentPage = pagerState.currentPage,
-                    requestedPlaying = isPlaying,
-                ),
-                onPlayToggle = onPlayToggle,
-                onPrevious = {
-                    scope.launch {
-                        pagerState.animateScrollToPage((page - 1).coerceAtLeast(0))
-                    }
-                },
-                onNext = {
-                    scope.launch {
-                        pagerState.animateScrollToPage((page + 1).coerceAtMost(pagerPageCount - 1))
-                    }
-                },
-                enableSwipeGestures = false,
-                edgeHint = edgeHint,
-                onEdgeHintDismiss = onEdgeHintDismiss,
-                modifier = Modifier.fillMaxSize(),
-            )
+            val active=page==pagerState.currentPage && foreground
+            CompositionLocalProvider(LocalHomeTemplatePlayback provides
+                if(active)HomeTemplatePlayback(buffer,"$page:${template.id}",page){startupSettled=true} else null) {
+                HomeFeaturedCard(template,active,isPlaying) {onUse(template)}
+            }
+        }
+        if(errorMessage!=null) {
+            Column(Modifier.align(Alignment.TopCenter).padding(24.dp)
+                .clip(RoundedCornerShape(12.dp)).background(AchatSurface.copy(alpha=.9f)).padding(12.dp),
+                horizontalAlignment=Alignment.CenterHorizontally) {
+                Text(errorMessage,color=AchatPink,fontSize=11.sp)
+                TextButton(onClick=onRetry) {Text(stringResource(R.string.template_feed_retry),color=AchatCyan)}
+            }
         }
         HomeTaskStatusBadges(
             badges = homeTaskBadges,
@@ -2774,19 +2760,9 @@ internal fun LiveTemplatePlaceholderCard(
         errorMessage != null -> errorMessage
         else -> stringResource(R.string.template_feed_empty_body)
     }
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(2.dp))
-            .background(Color(0xE6080A13))
-            .border(
-                1.dp,
-                Brush.linearGradient(listOf(AchatCyan.copy(alpha = 0.45f), AchatPink.copy(alpha = 0.45f))),
-                RoundedCornerShape(2.dp),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
+    HomeFeedCardFrame(modifier) {
         Column(
-            modifier = Modifier.padding(horizontal = 28.dp),
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

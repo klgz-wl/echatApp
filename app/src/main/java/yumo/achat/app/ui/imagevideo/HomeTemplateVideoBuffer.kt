@@ -45,12 +45,19 @@ internal class HomeTemplateVideoBuffer(context:Context) {
     fun update(entries:List<HomeFeedEntry>,current:Int,allowNext:Boolean) {
         if(closed)return
         currentIndex=current
-        val indices=(if(allowNext)listOf(current,current+1) else listOf(current)).filter {
-            entries.getOrNull(it)?.item?.let {item->item.kind=="video_template" && item.fileUrl.isNotBlank()}==true
-        }
-        val candidates=indices.map {entries[it]}
-        val desiredPositions=indices.associate {entries[it].key to it}
-        val desired=candidates.associate {it.key to item(it.key,it.item.fileUrl)}
+        val indices=if(allowNext)listOf(current,current+1) else listOf(current)
+        updateWindow(indices.mapNotNull { index ->
+            val entry=entries.getOrNull(index) ?: return@mapNotNull null
+            entry.item.takeIf { it.kind=="video_template" && it.fileUrl.isNotBlank() }?.let {
+                TemplatePlaybackEntry(entry.key,it.fileUrl,index)
+            }
+        },current)
+    }
+    fun updateWindow(candidates:List<TemplatePlaybackEntry>,current:Int) {
+        if(closed)return
+        currentIndex=current
+        val desiredPositions=candidates.associate {it.key to it.index}
+        val desired=candidates.associate {it.key to item(it.key,it.url)}
         if(appliedIndex==current && registered==desired && positions==desiredPositions)return
         appliedIndex=current
         registered.keys.toList().filter {registered[it]!=desired[it] || positions[it]!=desiredPositions[it]}.forEach(::discard)
