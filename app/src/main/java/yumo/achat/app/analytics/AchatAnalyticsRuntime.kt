@@ -60,6 +60,7 @@ internal object AchatAnalyticsRuntime {
             timeoutSeconds = 15,
         )
         val storage = AchatSessionStore(context)
+        val spreadsheetIdentity = SpreadsheetIdentity(context)
         val policy = AnalyticsPolicy(
             firebase = consentGranted && BuildConfig.ENABLE_FIREBASE_ANALYTICS,
             appsFlyer = consentGranted && BuildConfig.ENABLE_APPSFLYER,
@@ -144,7 +145,7 @@ internal object AchatAnalyticsRuntime {
             ),
             sinks = sinks,
             commonParameters = {
-                mapOf(
+                spreadsheetIdentity.parameters(attributionRuntime?.snapshots()?.value) + mapOf(
                     "device_id" to storage.deviceId(),
                     "app_version" to identity.versionName,
                     "platform" to "android",
@@ -161,6 +162,7 @@ internal object AchatAnalyticsRuntime {
         val preferences = eventPreferences
         hub.foregroundAnalytics = ForegroundAnalytics(
             events = hub,
+            launchSource = spreadsheetIdentity::launchSource,
             backgroundTimeoutMs = BuildConfig.ANALYTICS_BACKGROUND_TIMEOUT_MS.toLong(),
             nowElapsed = android.os.SystemClock::elapsedRealtime,
             firstLaunch = {
@@ -253,7 +255,7 @@ internal class AppAnalyticsHub(
                 val values = analyticsParameters(
                     event.parameters + mapOf(
                         "event_time" to event.eventTime,
-                        "user_id" to event.userId.orEmpty(),
+                        "user_id" to if (event.name == "app_active" && event.parameters["login_type"] == "anonymous") "" else event.userId.orEmpty(),
                     ),
                 ).let { businessRevenueParameters(event.name, it) }
                 var allAccepted = true
@@ -306,9 +308,9 @@ internal class AppAnalyticsHub(
 
     private fun enqueue(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?, scope: AnalyticsScope) {
         val frozenUser = userId ?: activeUserId
-        if (name == "purchase_success" && !runCatching(purchaseSuccessEnabled).getOrDefault(false)) {
+        val legacyPurchaseSuppressed = name == "purchase_success" && !runCatching(purchaseSuccessEnabled).getOrDefault(false)
+        if (legacyPurchaseSuppressed) {
             queue.suppress(frozenUser, onceKey)
-            return
         }
         val frozenParameters = try {
             commonParameters() - "af_revenue"
@@ -317,8 +319,17 @@ internal class AppAnalyticsHub(
             return
         }
         initialize()
-        if (scope == AnalyticsScope.PRODUCT) queue.trackProduct(name, parameters + frozenParameters, frozenUser, onceKey)
-        else queue.track(name, parameters + frozenParameters, frozenUser, onceKey)
+        val originals = parameters + frozenParameters.filterKeys { it != "login_type" || !parameters.containsKey(it) }
+        fun send(eventName: String, values: Map<String, Any>, key: String?, product: Boolean) {
+            if (product) queue.trackProduct(eventName, values, frozenUser, key)
+            else queue.track(eventName, values, frozenUser, key)
+        }
+        if (!legacyPurchaseSuppressed) send(name, originals, onceKey, scope == AnalyticsScope.PRODUCT)
+        yumo.achat.core.analytics.projectSpreadsheetEvents(name, originals).forEach { projected ->
+            val cash = projected.name in setOf("coin_package_click", "subscribe_pay_start", "coin_pay_start", "subscribe_pay_result", "coin_pay_result", "app_pay", "app_subscription_pay", "app_coin_recharge")
+            send(projected.name, projected.parameters + frozenParameters.filterKeys { it != "login_type" || !projected.parameters.containsKey(it) },
+                projected.key ?: onceKey?.let { "$it:${projected.name}" }, !cash)
+        }
     }
 }
 

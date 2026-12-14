@@ -9,6 +9,7 @@ internal class ForegroundAnalytics(
     private val firstLaunch: () -> Boolean,
     private val newSession: () -> Unit,
     private val schedule: (Long, () -> Unit) -> (() -> Unit),
+    private val launchSource: () -> String = { "unknown" },
 ) {
     private var cancelPending: (() -> Unit)? = null
     private var active = false
@@ -16,6 +17,7 @@ internal class ForegroundAnalytics(
     private var ended = false
     private var segmentStart = 0L
     private var duration = 0L
+    private var activeReported = false
 
     @Synchronized
     fun foreground(value: Boolean) {
@@ -28,15 +30,22 @@ internal class ForegroundAnalytics(
                 newSession()
                 duration = 0L
                 ended = false
+                activeReported = false
             }
             segmentStart = nowElapsed()
+            val first = firstLaunch()
             events.track(
                 "app_launch",
                 mapOf(
-                    "is_first_launch" to firstLaunch(),
+                    "is_first_launch" to first,
                     "launch_type" to if (cold) "cold" else "warm",
+                    "source" to launchSource(),
                 ),
             )
+            if (!activeReported) {
+                events.trackProduct("app_active", mapOf("is_new_user" to first))
+                activeReported = true
+            }
             cold = false
         } else {
             duration += (nowElapsed() - segmentStart).coerceAtLeast(0L)

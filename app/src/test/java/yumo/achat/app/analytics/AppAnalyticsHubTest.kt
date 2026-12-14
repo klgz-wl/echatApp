@@ -103,6 +103,17 @@ class AppAnalyticsHubTest {
         assertEquals("warm", sink.parameters.single()["launch_type"])
     }
 
+    @Test fun `disabling legacy purchase still emits fulfilled canonical cash facts`() {
+        val sink = CountingSink(expectedEvents = 3)
+        val hub = AppAnalyticsHub(BusinessEventQueue(16), listOf(sink), purchaseSuccessEnabled = { false })
+        hub.track("purchase_success", mapOf("payment_flow" to "SERVICE", "stage" to "fulfilled",
+            "status" to "success", "pay_method" to "google_play", "af_order_id" to "original-order",
+            "af_price" to 2.99, "af_currency" to "USD"), "original-owner", "legacy:original-order")
+        assertTrue(sink.eventLatch.await(2, TimeUnit.SECONDS))
+        assertEquals(setOf("coin_pay_result", "app_pay", "app_coin_recharge"), sink.names.toSet())
+        assertTrue(sink.parameters.all { it["pay_id"] == "original-order" && it["user_id"] == "original-owner" })
+        assertTrue(sink.parameters.none { "af_revenue" in it })
+    }
     @Test fun `purchase gate suppresses all sinks and reopening only reports new orders`() {
         val enabled = java.util.concurrent.atomic.AtomicBoolean(false)
         val store = RecordingDedupeStore()

@@ -76,12 +76,12 @@ internal fun HomeCtaArrow() {
 }
 
 @Composable
-internal fun HomeFeaturedCard(template: VisualTemplate, active: Boolean, playbackEnabled: Boolean, useEnabled: Boolean = true, onUse: () -> Unit) {
+internal fun HomeFeaturedCard(template: VisualTemplate, active: Boolean, playbackEnabled: Boolean, useEnabled: Boolean = true, onBodyClick: (() -> Unit)? = null, onUse: () -> Unit) {
     val imageTemplate = template.mimeType.startsWith("image/")
     HomeFeedCardFrame {
         TemplatePreviewImage(template.toPreviewMedia(), isPlaying = active && playbackEnabled,
             contentDescription = template.name, modifier = Modifier.fillMaxSize(), videoPlaybackEnabled = active)
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x66070613), Color.Transparent, Color(0xFF070613)))))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x66070613), Color.Transparent, Color(0xFF070613)))).then(if(onBodyClick != null) Modifier.clickable(enabled = useEnabled, onClick = onBodyClick) else Modifier))
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = if (imageTemplate) Arrangement.SpaceBetween else Arrangement.End,
             verticalAlignment = Alignment.CenterVertically) {
             if (imageTemplate) Row(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = .2f))

@@ -38,8 +38,22 @@ internal fun TrackAnalyticsPage(
     userId: String?,
     parameters: Map<String, Any> = emptyMap(),
     product: Boolean = false,
+    renderReady: Boolean = true,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val renderedStart = androidx.compose.runtime.remember(pageName) { android.os.SystemClock.elapsedRealtime() }
+    LaunchedEffect(pageName, parameters, tracker, userId, renderReady, lifecycle) {
+        val event = when(pageName) { "profile" -> "profile_view"; "purchase" -> "coin_purchase_view"; else -> null }
+        if (event != null && renderReady) {
+          lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            androidx.compose.runtime.withFrameNanos { }; androidx.compose.runtime.withFrameNanos { }
+            val fields = parameters + mapOf("page_name" to when(pageName) { "subscription" -> "subscribe"; "purchase" -> "coin_purchase"; else -> "profile" }, "page_variant" to "normal", "load_duration" to android.os.SystemClock.elapsedRealtime() - renderedStart,
+                "source" to (parameters["entry_source"] ?: parameters["source"] ?: "unknown"))
+            if(pageName == "profile") tracker.trackProduct(event, fields, userId) else tracker.track(event, fields, userId)
+            awaitCancellation()
+          }
+        }
+    }
     LaunchedEffect(pageName, parameters, lifecycle, tracker, userId, product) {
         val page = pageName ?: return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -66,12 +80,17 @@ internal fun TrackAnalyticsPage(
 
 /** Live-sheet presentation is a store impression, independent of the underlying room page. */
 @Composable
-internal fun TrackLiveSheetExposure(sheetId: String?, tracker: EventTracker, userId: String?) {
+internal fun TrackLiveSheetExposure(sheetId: String?, tracker: EventTracker, userId: String?, renderReady: Boolean = false) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(sheetId, lifecycle, tracker, userId) {
+    val enteredAt = androidx.compose.runtime.remember(sheetId) { android.os.SystemClock.elapsedRealtime() }
+    LaunchedEffect(sheetId, lifecycle, tracker, userId, renderReady) {
         if (sheetId == null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             tracker.track("view_store", mapOf("entry_source" to "live_gift", "store_surface" to "live_sheet"), userId)
+            if (renderReady) {
+                androidx.compose.runtime.withFrameNanos { }
+                tracker.track("coin_purchase_view", mapOf("source" to "live_room", "page_name" to "coin_purchase", "page_variant" to "normal", "load_duration" to (android.os.SystemClock.elapsedRealtime() - enteredAt)), userId)
+            }
             awaitCancellation()
         }
     }

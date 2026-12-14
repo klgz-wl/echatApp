@@ -508,6 +508,7 @@ private fun SelectedGenerationTemplate.analyticsContext() = GenerationAnalyticsC
     source = source,
     quality = quality,
     quotedDiamondCost = quotedDiamondCost,
+    vip = vip,
 )
 
 internal data class CreditPack(
@@ -873,6 +874,7 @@ private fun ImageToVideoHomeScreen(
     var chargedGenerationTaskIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var diamondBalanceRefreshSerial by remember { mutableStateOf(0L) }
     val defaultTaskTitle = stringResource(R.string.default_task_title)
+    var profileEntrySource by rememberSaveable { mutableStateOf("unknown") }
     val generationEvents = remember(analytics) { GenerationAnalytics(analytics, analytics::currentUserId) }
     val trackedTasks = mergeTrackedGenerationTasks(sessionTasks, serverHistoryTasks)
     val homeTaskBadges = homeTaskStatusBadges(sessionTasks)
@@ -926,6 +928,7 @@ private fun ImageToVideoHomeScreen(
             if (membership != true) refreshComplete = false
             if (membership == true && ownsSession() && showTemplateSubscription) {
                 showTemplateSubscription = false
+                if(destination == ImageToVideoDestination.UploadPhoto && subscriptionEntrySource == "face_swap_vip_limit") selectedGenerationTemplate?.let { generationEvents.event(it.analyticsContext(), "face_swap_subscribe_success_back", mapOf("source" to "subscribe_success_back", "order_id" to order)) }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { refreshComplete = false }
@@ -1189,12 +1192,15 @@ private fun ImageToVideoHomeScreen(
                     source = trackedTask.source,
                     quality = trackedTask.quality,
                     quotedDiamondCost = trackedTask.diamondCost,
+                    vip = trackedTask.templateVip,
                 ),
                 requestId = trackedTask.requestId,
                 taskId = trackedTask.taskId,
                 status = trackedTask.status,
                 quality = trackedTask.quality,
                 diamondCost = trackedTask.diamondCost,
+                submittedAtMillis = trackedTask.submittedAtMillis,
+                videoDurationSeconds = trackedTask.videoDurationSeconds,
             )
         }
         if (shouldApplyGenerationCharge(task.taskId, chargedGenerationTaskIds)) {
@@ -1220,12 +1226,15 @@ private fun ImageToVideoHomeScreen(
                     source = updatedTask.source,
                     quality = updatedTask.quality,
                     quotedDiamondCost = updatedTask.diamondCost,
+                    vip = updatedTask.templateVip,
                 ),
                 requestId = updatedTask.requestId,
                 taskId = updatedTask.taskId,
                 status = updatedTask.status,
                 quality = updatedTask.quality,
                 diamondCost = updatedTask.diamondCost,
+                submittedAtMillis = updatedTask.submittedAtMillis,
+                videoDurationSeconds = updatedTask.videoDurationSeconds,
             )
         }
         if (shouldRefreshBalanceForTaskStatus(updatedTask.status)) {
@@ -1316,6 +1325,10 @@ private fun ImageToVideoHomeScreen(
     }
 
     fun navigateFromBottomNavigation(navigationIndex: Int) {
+        if ((navigationIndex == 4 && !shortMenuEnabled) || (navigationIndex == 6 && !liveMenuEnabled)) return
+        if (selectedNavigation == 2 && navigationIndex != 2 && topUpPaymentController.checkoutState !is TopUpCheckoutState.Succeeded) {
+            analytics.trackProduct("coin_shop_back_cancel", mapOf("source" to topUpEntrySource), startupSession.userId)
+        }
         if(navigationIndex==4 && !shortMenuEnabled)return
         if (navigationIndex == 4) {
             dramaAnalytics.entrySource = "short_bottom_tab"
@@ -1380,17 +1393,21 @@ private fun ImageToVideoHomeScreen(
     }
 
     fun navigateFromBalanceBadge() {
+        val fromProfile = selectedNavigation == 3
+        if (selectedNavigation == 3) analytics.trackProduct("profile_coin_btn_click", mapOf("source" to if(profileEntrySource == "live_home_setting") "live_mine" else if(profileEntrySource == "home_setting") "profile_page" else "profile_coin", "current_coin" to backendState.diamondBalance, "page_name" to "profile", "page_variant" to "normal"), backendState.profileId)
         liveAnalytics.event("feature_click", mapOf("action" to "balance_recharge_open", "page_name" to (analyticsPageName(destination, selectedNavigation, selectedResultTask != null) ?: liveSource()), "page_variant" to "tabs", "source" to liveSource()))
         navigateToBalanceRecharge()
+        if(fromProfile) topUpEntrySource=if(profileEntrySource == "live_home_setting") "live_mine" else "profile_coin"
     }
 
     fun openTemplateSubscription(template: SelectedGenerationTemplate) {
-        subscriptionEntrySource = if (template.modality == "image") "image_template_vip" else "video_template_vip"
+        subscriptionEntrySource = if (template.modality == "image") "image_template_vip" else "face_swap_vip_limit"
         showTemplateSubscription = true
     }
 
-    fun useTemplate(template: SelectedGenerationTemplate?) {
+    fun openTemplate(template: SelectedGenerationTemplate?, button: Boolean) {
         if (template == null) return
+        if (template.modality == "video" && template.source == "video") analytics.trackProduct(if(button) "video_card_use_btn_click" else "video_card_click", mapOf("card_id" to template.templateId, "card_type" to if(template.vip) "video_vip" else "video_normal", "card_index" to currentTemplate, "source" to "video_home_feed", "page_name" to "video_home", "page_variant" to "feed"), backendState.profileId)
         analytics.track("click_upload_img", mapOf("template_id" to template.templateId,
             "category_id" to template.categoryId, "modality" to template.modality, "source" to template.source),
             backendState.profileId)
@@ -1398,7 +1415,11 @@ private fun ImageToVideoHomeScreen(
         destination = ImageToVideoDestination.UploadPhoto
     }
 
+    fun useTemplate(template: SelectedGenerationTemplate?) = openTemplate(template, true)
+    fun clickTemplateBody(template: SelectedGenerationTemplate?) = openTemplate(template, false)
+
     fun navigateFromVipBadge() {
+        if (selectedNavigation == 3) analytics.trackProduct("profile_vip_btn_click", mapOf("source" to if(profileEntrySource == "live_home_setting") "live_mine" else if(profileEntrySource == "home_setting") "profile_page" else "profile_vip", "page_name" to "profile", "page_variant" to "normal"), backendState.profileId)
         if (selectedNavigation==0 || selectedNavigation==4) {
             subscriptionReturnDestination=ImageToVideoDestination.Templates
             subscriptionEntrySource=if(selectedNavigation==4) "short" else "home"
@@ -1413,7 +1434,7 @@ private fun ImageToVideoHomeScreen(
                     4 -> "short"
                     1 -> "image_templates"
                     2 -> "top_up"
-                    else -> "profile_page"
+                    else -> if(profileEntrySource == "live_home_setting") "live_mine" else "profile_vip"
                 }
                 destination = ImageToVideoDestination.Subscription
             }
@@ -1423,7 +1444,7 @@ private fun ImageToVideoHomeScreen(
 
     fun navigateToTopUpForInsufficientBalance() {
         lastLiveSource = liveSource()
-        topUpEntrySource = insufficientBalanceTopUpEntrySource()
+        topUpEntrySource = if(destination == ImageToVideoDestination.UploadPhoto) "face_swap_coin_insufficient" else insufficientBalanceTopUpEntrySource()
         setPendingTopUpReturnRoute(
             topUpReturnTargetForInsufficientBalance(
                 selectedNavigation = selectedNavigation,
@@ -1553,6 +1574,8 @@ private fun ImageToVideoHomeScreen(
             refreshDiamondBalance()
             if (sheet != liveSheetId || !ownsTaskSession()) return@LaunchedEffect
             topUpPaymentController.revokeLivePresentation(sheet); liveSheetId = null
+            analytics.trackProduct("live_coin_buy_back", (liveViewModel.room?.analyticsProperties() ?: emptyMap()) + mapOf("source" to "live_room"), startupSession.userId,
+                "live:return:${topUpPaymentController.successOrderKey}")
             liveViewModel.room?.rechargeSettled()
         }
     }
@@ -1822,6 +1845,7 @@ private fun ImageToVideoHomeScreen(
                     selectedNavigation = returnRoute.selectedNavigation
                     selectedResultTask = null
                     destination = returnRoute.destination
+                    if(returnRoute.destination == ImageToVideoDestination.UploadPhoto) selectedGenerationTemplate?.let { generationEvents.event(it.analyticsContext(), "face_swap_coin_buy_success_back", mapOf("source" to "coin_buy_success_back")) }
                     if (returnRoute.destination == ImageToVideoDestination.ShortDramaPlayer) dramaViewModel.rechargeSucceeded()
                 }
                 topUpPaymentController.acknowledgeLegacySuccess()
@@ -1902,16 +1926,18 @@ private fun ImageToVideoHomeScreen(
     }
     TrackAnalyticsPage(
         pageName = trackedPage, tracker = analytics, userId = startupSession.userId,
+        renderReady = trackedPage != "purchase" || (!topUpState.isLoading && topUpState.catalog != null),
         product = trackedPage in setOf("home", "live", "profile", "records", "live_room", "purchase", "short_drama_player"),
         parameters = buildMap {
             put("page_variant", when(trackedPage) { "live_room" -> "live_room"; "short_drama_player" -> "short_drama_player"; "records" -> "record"; "profile" -> "my"; else -> "tabs" })
             put("source", if (trackedPage == "live_room") liveEntrySource else liveSource())
             if (trackedPage == "live_room") putAll(liveRoomContext)
+            if (trackedPage == "profile") put("entry_source", profileEntrySource)
             if (trackedPage == "purchase") put("entry_source", topUpEntrySource)
             if (trackedPage == "subscription") { put("trigger", subscriptionEntrySource); put("entry_source", subscriptionEntrySource) }
         },
     )
-    TrackLiveSheetExposure(liveSheetId.takeIf { liveViewModel.room != null }, analytics, startupSession.userId)
+    TrackLiveSheetExposure(liveSheetId.takeIf { liveViewModel.room != null }, analytics, startupSession.userId, !topUpState.isLoading && topUpState.catalog != null)
 
     TrackDramaCommercePresentation(
         analytics = dramaAnalytics,
@@ -1929,6 +1955,7 @@ private fun ImageToVideoHomeScreen(
     }
 
     BackHandler(shouldHandleTopUpBack(destination,selectedNavigation,pendingTopUpReturnRoute())) {
+        if (topUpPaymentController.checkoutState !is TopUpCheckoutState.Succeeded) analytics.trackProduct("coin_shop_back_cancel", mapOf("source" to topUpEntrySource), startupSession.userId)
         val route = pendingTopUpReturnRoute()
         if (route != null) { selectedNavigation = route.selectedNavigation; destination = route.destination; setPendingTopUpReturnRoute(null) }
     }
@@ -1956,7 +1983,7 @@ private fun ImageToVideoHomeScreen(
         }
         if (homeHasBeenOpened) {
             key(homeGateRevision) { ZorvHomeFeed(
-                gateway = homeFeedGateway,
+                gateway = homeFeedGateway, tracker = analytics,
                 balance = backendState.diamondBalance, isVip = backendState.isVip,
                 playbackEnabled = !showTemplateSubscription,
                 visible = destination == ImageToVideoDestination.Templates && renderedNavigation == 0 && liveViewModel.room == null,
@@ -1966,7 +1993,7 @@ private fun ImageToVideoHomeScreen(
                 onOpenDrama = { dramaAnalytics.entrySource="home_short_drama"; dramaAnalytics.dramaId=it;
                     dramaNavigationSerial++; selectedDramaId = it; selectedDramaEpisodeId=null; destination = ImageToVideoDestination.ShortDramaPlayer },
                 statusContent = { AttributionProfileRetry(authViewModel.attributionProfileRetryRequired, authViewModel::retryProfileRefresh) },
-                onSettings = { navigateFromBottomNavigation(3) },
+                onSettings = { analytics.trackProduct("home_setting_click", mapOf("source" to "home_feed"), backendState.profileId); profileEntrySource="home_setting"; navigateFromBottomNavigation(3) },
                 onSubscription = ::navigateFromVipBadge, onBalance = ::navigateFromBalanceBadge,
                 onPreviewSubscription = { dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; subscriptionEntrySource="short_drama_preview";showTemplateSubscription=true },
                 onPreviewTopUp = { dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; navigateToBalanceRecharge();topUpEntrySource="short_drama_unlock" },
@@ -2001,12 +2028,12 @@ private fun ImageToVideoHomeScreen(
                         onRetry = liveViewModel::retry,
                         onRefresh = liveViewModel::refresh, onMore = liveViewModel::more,
                         onOpen = { item -> liveViewModel.personas.firstOrNull { it.id == item.id }?.let { openLivePersona(it, "live") } },
-                        onBalance = ::navigateFromBalanceBadge, onProfile = { navigateFromBottomNavigation(3) },
+                        onBalance = ::navigateFromBalanceBadge, onProfile = { profileEntrySource="live_home_setting"; navigateFromBottomNavigation(3) },
                         balance = backendState.diamondBalance, bottomBar = { BottomNavigation(6,::navigateFromBottomNavigation) },
                     )
                 } else if (renderedNavigation == 4) {
                     dramaSaveableState.SaveableStateProvider("short:$dramaOwnerKey") { ShortDramaDiscoveryScreen(homeFeedGateway, backendState.diamondBalance, backendState.isVip,
-                        onSettings={navigateFromBottomNavigation(3)},onSubscription=::navigateFromVipBadge,onBalance=::navigateFromBalanceBadge,
+                        onSettings={profileEntrySource="short_home_setting";navigateFromBottomNavigation(3)},onSubscription=::navigateFromVipBadge,onBalance=::navigateFromBalanceBadge,
                         onNavigation=::navigateFromBottomNavigation,onHistory={
                             dramaHistorySource="short"
                             dramaAnalytics.event("feature_click",mapOf("action" to "short_history_open","page_name" to "short","page_variant" to "short_home","source" to "short"))
@@ -2016,6 +2043,7 @@ private fun ImageToVideoHomeScreen(
                         detailGateway=homeFeedGateway) }
                 } else if (renderedNavigation != 0) {
                     TemplateBrowserScreen(
+                        tracker = analytics,
                         onWatchHistory = {
                             dramaHistorySource=liveSource()
                             dramaAnalytics.event("feature_click",mapOf("action" to "short_history_open","page_name" to "profile","page_variant" to "my","source" to dramaHistorySource))
@@ -2040,14 +2068,19 @@ private fun ImageToVideoHomeScreen(
                         homeTaskBadges = homeTaskBadges,
                         onMoveTemplate = ::moveTemplate,
                         onTemplatePageSelected = { page ->
+                            if (selectedNavigation == 5 && page != currentTemplate) analytics.trackProduct("video_card_slide", mapOf("from_card_index" to currentTemplate, "to_card_index" to page, "slide_direction" to if(page > currentTemplate) "up" else "down", "page_name" to "video_home", "page_variant" to "feed"), backendState.profileId)
                             currentTemplate = page
                             templateEdgeHintRes = null
                         },
-                        onTemplateExpose = { template, position ->
-                            analytics.track(
-                                name = "template_expose",
+                        onTemplateExpose = { template, position, dwell ->
+                            analytics.trackProduct(
+                                name = if(template.modality == "video") "video_card_expose" else "template_expose",
                                 parameters = mapOf(
-                                    "template_id" to template.templateId,
+                                    "card_id" to template.templateId,
+                                    "card_type" to if(template.vip) "video_vip" else "video_normal",
+                                    "card_index" to position,
+                                    "card_expose_duration" to dwell,
+                                    "page_name" to "video_home", "page_variant" to "feed",
                                     "category_id" to template.categoryId,
                                     "modality" to template.modality,
                                     "source" to template.source,
@@ -2058,6 +2091,7 @@ private fun ImageToVideoHomeScreen(
                             )
                         },
                         onUseTemplate = ::useTemplate,
+                        onTemplateBody = ::clickTemplateBody,
                         onConversationLog = ::openMyTasks,
                         onFeedback = { destination = ImageToVideoDestination.Feedback },
                         onSubscription = ::navigateFromVipBadge,
@@ -2073,7 +2107,7 @@ private fun ImageToVideoHomeScreen(
                         attributionProfileRetryRequired = authViewModel.attributionProfileRetryRequired,
                         onAttributionProfileRetry = authViewModel::retryProfileRefresh,
                         onLoadMoreTemplates = ::loadNextTemplatePage,
-                        onNavigationSelect = ::navigateFromBottomNavigation,
+                        onNavigationSelect = { index -> if(index==3 && selectedNavigation==5) profileEntrySource="video_home_setting"; navigateFromBottomNavigation(index) },
                         selectedProductId = topUpPaymentController.selectedProductId,
                         productSelectionEnabled = !topUpPaymentController.productSelectionLocked && !topUpPaymentController.operationBusy,
                         purchaseOperationBusy = topUpPaymentController.operationBusy,
@@ -2101,6 +2135,7 @@ private fun ImageToVideoHomeScreen(
 
             ImageToVideoDestination.Subscription -> {
                 SubscriptionRoute(repository = repository, trigger = subscriptionEntrySource, isVip = backendState.isVip,
+                    analyticsContext = buildMap { if(subscriptionEntrySource.contains("short")) { selectedDramaId?.let { put("drama_id", it) }; selectedDramaEpisodeId?.let { put("next_episode_id", it) } } },
                     onBack = { destination = subscriptionReturnDestination })
             }
 
@@ -2125,6 +2160,7 @@ private fun ImageToVideoHomeScreen(
                     onNavigationSelect = ::navigateFromBottomNavigation,
                     onInsufficientBalanceTopUp = ::navigateToTopUpForInsufficientBalance,
                     diamondBalance = backendState.diamondBalance,
+                    isVip = backendState.isVip,
                     selectedTemplate = selectedGenerationTemplate,
                     previewActive = !showTemplateSubscription,
                     checkVipMembership = ::refreshVipMembership,
@@ -2292,6 +2328,7 @@ private fun ImageToVideoHomeScreen(
                 }, onSelect = topUpPaymentController::selectProduct,
                 onBuy = { (localContext as? Activity)?.let { topUpPaymentController.prepare(it,"live_gift") } },
                 onClose = {
+                    if (topUpPaymentController.checkoutState !is TopUpCheckoutState.Succeeded) analytics.trackProduct("coin_shop_back_cancel", controller.analyticsProperties() + mapOf("source" to "live_room"), startupSession.userId)
                     liveSheetId?.let(topUpPaymentController::revokeLivePresentation); liveSheetId = null
                     controller.rechargeDismissed()
                 }, onRetry = { liveSheetRefresh++ },
@@ -2319,6 +2356,7 @@ private fun ImageToVideoHomeScreen(
         if (showTemplateSubscription) {
             androidx.compose.material3.Surface(modifier = Modifier.fillMaxSize(), color = Color.Transparent) {
                 SubscriptionRoute(repository, subscriptionEntrySource, backendState.isVip,
+                    analyticsContext = buildMap { if(subscriptionEntrySource == "face_swap_vip_limit") selectedGenerationTemplate?.let { put("card_id", it.templateId) } },
                     onBack = { showTemplateSubscription = false }, templateEntry = true)
             }
         }
@@ -2336,6 +2374,7 @@ private fun ImageToVideoHomeScreen(
 
 @Composable
 private fun TemplateBrowserScreen(
+    tracker: yumo.achat.core.analytics.EventTracker,
     currentTemplate: Int,
     isPlaying: Boolean,
     selectedNavigation: Int,
@@ -2350,8 +2389,9 @@ private fun TemplateBrowserScreen(
     isReconciling: Boolean,
     onMoveTemplate: (TemplateFeedDirection, Int) -> Unit,
     onTemplatePageSelected: (Int) -> Unit,
-    onTemplateExpose: (SelectedGenerationTemplate, Int) -> Unit,
+    onTemplateExpose: (SelectedGenerationTemplate, Int, Long) -> Unit,
     onUseTemplate: (SelectedGenerationTemplate?) -> Unit,
+    onTemplateBody: (SelectedGenerationTemplate?) -> Unit,
     onConversationLog: () -> Unit,
     onFeedback: () -> Unit,
     onSubscription: () -> Unit,
@@ -2457,6 +2497,27 @@ private fun TemplateBrowserScreen(
         backendState.imageTemplatesHasMore
     } else backendState.videoTemplatesHasMore
     val selectedTemplateIndex = if (templates.isEmpty()) 0 else (currentTemplate - 1) % templates.size
+    val feedStart = remember(selectedNavigation) { android.os.SystemClock.elapsedRealtime() }
+    var readyReported by remember(selectedNavigation) { mutableStateOf(false) }
+    val latestIndex by rememberUpdatedState(selectedTemplateIndex + 1)
+    val feedLifecycle = LocalLifecycleOwner.current.lifecycle
+    if (selectedNavigation == 5) {
+        DisposableEffect(feedLifecycle) {
+            var entered = android.os.SystemClock.elapsedRealtime()
+            var active = feedLifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            fun leave(type: String) { if(active) { tracker.trackProduct("video_feed_leave", mapOf("page_name" to "video_home", "page_variant" to "feed", "stay_duration" to android.os.SystemClock.elapsedRealtime() - entered, "last_card_index" to latestIndex, "leave_type" to type), backendState.profileId); active=false } }
+            val observer = LifecycleEventObserver { _, event -> when(event) { Lifecycle.Event.ON_PAUSE -> leave("app_background"); Lifecycle.Event.ON_RESUME -> { entered=android.os.SystemClock.elapsedRealtime();active=true }; else -> Unit } }
+            feedLifecycle.addObserver(observer)
+            onDispose { leave("jump_to_other_page"); feedLifecycle.removeObserver(observer) }
+        }
+        LaunchedEffect(templatesLoading, templateErrorMessage, templates.isNotEmpty()) {
+            if(templateErrorMessage != null) tracker.trackProduct("video_feed_error", mapOf("error_code" to "feed_unavailable", "error_msg" to "Video feed unavailable"), backendState.profileId)
+            else if(!templatesLoading && templates.isNotEmpty() && !readyReported) {
+                withFrameNanos { }; withFrameNanos { }; readyReported=true
+                tracker.trackProduct("video_home_view", mapOf("page_name" to "video_home", "page_variant" to "feed", "source" to "bottom_tab_video", "feed_init_count" to 1, "load_duration" to android.os.SystemClock.elapsedRealtime() - feedStart), backendState.profileId)
+            }
+        }
+    }
     val selectedTemplate = templates.getOrNull(selectedTemplateIndex)
     val navigationTotal = templates.size
     val nearbyImageUrls = templates.nearbyImagePreviewUrls(selectedTemplateIndex)
@@ -2488,11 +2549,13 @@ private fun TemplateBrowserScreen(
             exposedTemplates.clear()
         }
     }
-    LaunchedEffect(selectedGenerationTemplate?.templateId, selectedNavigation, exposureLifecycle) {
+    LaunchedEffect(selectedGenerationTemplate?.templateId, selectedNavigation, exposureLifecycle, isPlaying) {
         exposureLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            selectedGenerationTemplate?.let { template ->
+            if (isPlaying) selectedGenerationTemplate?.let { template ->
+                val exposedAt = android.os.SystemClock.elapsedRealtime()
+                kotlinx.coroutines.delay(300)
                 if (exposedTemplates.add(template.templateId)) {
-                    onTemplateExpose(template, selectedTemplateIndex + 1)
+                    onTemplateExpose(template, selectedTemplateIndex + 1, android.os.SystemClock.elapsedRealtime() - exposedAt)
                 }
             }
             awaitCancellation()
@@ -2518,7 +2581,7 @@ private fun TemplateBrowserScreen(
             .navigationBarsPadding()
             .background(Color(0xFF070613)),
     ) {
-        ZorvBrandHeader(backendState.diamondBalance, backendState.isVip, { onNavigationSelect(3) }, onSubscription, onBalanceClick)
+        ZorvBrandHeader(backendState.diamondBalance, backendState.isVip, { if(selectedNavigation==5) tracker.trackProduct("video_home_setting_click", mapOf("source" to "video_home_setting", "page_name" to "video_home", "page_variant" to "feed"), backendState.profileId); onNavigationSelect(3) }, onSubscription, onBalanceClick)
         AttributionProfileRetry(attributionProfileRetryRequired, onAttributionProfileRetry)
         Box(Modifier.fillMaxWidth().weight(1f)) {
         TemplateFeedPager(
@@ -2533,6 +2596,7 @@ private fun TemplateBrowserScreen(
             edgeHint = edgeHint,
             onEdgeHintDismiss = onEdgeHintDismiss,
             homeTaskBadges = homeTaskBadges,
+            onBodyClick = if(section == TemplateSection.Video) { template -> onTemplateBody(template.homeGenerationTemplate()?.copy(source = "video", modality = "video")) } else null,
             onUse = { template -> onUseTemplate(template.homeGenerationTemplate()?.copy(
                 source = if(section == TemplateSection.Image) "image" else "video",
                 modality = if(section == TemplateSection.Image) "image" else "video")) },
@@ -2580,6 +2644,7 @@ internal fun TemplateFeedPager(
     onEdgeHintDismiss: (Long) -> Unit,
     homeTaskBadges: List<HomeTaskStatusBadge>,
     onUse: (VisualTemplate) -> Unit,
+    onBodyClick: ((VisualTemplate) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (templates.isEmpty()) {
@@ -2649,7 +2714,7 @@ internal fun TemplateFeedPager(
             val active=page==pagerState.currentPage && foreground
             CompositionLocalProvider(LocalHomeTemplatePlayback provides
                 if(active)HomeTemplatePlayback(buffer,"$page:${template.id}",page){startupSettled=true} else null) {
-                HomeFeaturedCard(template,active,isPlaying) {onUse(template)}
+                HomeFeaturedCard(template,active,isPlaying, onBodyClick = onBodyClick?.let { callback -> { callback(template) } }) {onUse(template)}
             }
         }
         if(errorMessage!=null) {
@@ -5144,6 +5209,7 @@ private fun UploadPhotoScreen(
     onNavigationSelect: (Int) -> Unit,
     onInsufficientBalanceTopUp: () -> Unit,
     diamondBalance: Int,
+    isVip: Boolean?,
     selectedTemplate: SelectedGenerationTemplate?,
     previewActive: Boolean = true,
     checkVipMembership: suspend () -> Boolean?,
@@ -5163,6 +5229,11 @@ private fun UploadPhotoScreen(
     val scope = rememberCoroutineScope()
     val generationAnalytics = remember(analytics, analyticsUserId) {
         GenerationAnalytics(analytics) { analyticsUserId }
+    }
+    LaunchedEffect(selectedTemplate?.templateId) {
+        val started = android.os.SystemClock.elapsedRealtime()
+        withFrameNanos { }; withFrameNanos { }
+        selectedTemplate?.let { generationAnalytics.event(it.analyticsContext(), "face_swap_create_view", mapOf("load_duration" to android.os.SystemClock.elapsedRealtime() - started)) }
     }
     var selectedImageUriString by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedImageUri = selectedImageUriString?.let(Uri::parse)
@@ -5194,12 +5265,17 @@ private fun UploadPhotoScreen(
         )
     }
     fun uploadSelectedPhoto(uri: Uri) {
+        val uploadContext = selectedTemplate?.analyticsContext()
+        uploadContext?.let { generationAnalytics.event(it, "face_swap_img_upload_start") }
         uploadInProgress = true
         uploadMessage = null
         scope.launch {
             try {
                 val resource = repository.uploadSourceImage(uri)
                 uploadedResourceId = resource.id
+                uploadContext?.let { generationAnalytics.event(it, "face_swap_img_upload_success", buildMap {
+                    runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { file -> file.length } }.getOrNull()?.takeIf { size -> size >= 0 }?.let { size -> put("img_size", size / 1024.0) }
+                }) }
                 showUploadMessage(
                     text = uploadSuccessPattern.format(resource.id.take(8)),
                     tone = TransientMessageTone.Success,
@@ -5208,6 +5284,7 @@ private fun UploadPhotoScreen(
                 throw cancelled
             } catch (error: Exception) {
                 uploadedResourceId = null
+                uploadContext?.let { generationAnalytics.event(it, "face_swap_img_upload_fail", mapOf("error_code" to yumo.achat.app.analytics.controlledGenerationReason(error), "error_msg" to "Image upload failed")) }
                 showUploadMessage(
                     text = context.diagnosticMessage(operationUserMessage(error, uploadFailedMessage), imageUploadDiagnostic(error)),
                     tone = TransientMessageTone.Error,
@@ -5338,6 +5415,7 @@ private fun UploadPhotoScreen(
             canContinue = uploadedResourceId != null,
             onChoosePhoto = ::launchPhotoPicker,
             onContinue = {
+                selectedTemplate?.let { generationAnalytics.clickGenerate(it.analyticsContext(), generationSubmissionKey?.idempotencyKey.orEmpty(), diamondBalance, isVip) }
                 if (uploadInProgress) return@UploadActions
                 val resourceId = uploadedResourceId
                 if (resourceId == null) {
@@ -5364,6 +5442,8 @@ private fun UploadPhotoScreen(
                     try {
                         when (yumo.achat.core.backend.checkTemplateContinueAccess(template.vip, checkVipMembership)) {
                             yumo.achat.core.backend.TemplateVipAccess.SubscriptionRequired -> {
+                                generationAnalytics.event(template.analyticsContext(), "face_swap_check_vip_result", mapOf("check_result" to "reject"))
+                                generationAnalytics.event(template.analyticsContext(), "face_swap_redirect_subscribe", mapOf("source" to "face_swap_vip_limit"))
                                 showUploadMessage(templateVipRequiredMessage, TransientMessageTone.Error)
                                 onVipRequired()
                                 return@launch
@@ -5372,10 +5452,12 @@ private fun UploadPhotoScreen(
                                 showUploadMessage(templateVipCheckFailedMessage, TransientMessageTone.Error)
                                 return@launch
                             }
-                            yumo.achat.core.backend.TemplateVipAccess.Allowed -> Unit
+                            yumo.achat.core.backend.TemplateVipAccess.Allowed -> if (template.vip) generationAnalytics.event(template.analyticsContext(), "face_swap_check_vip_result", mapOf("check_result" to "pass"))
                         }
-                        generationAnalytics.clickGenerate(template.analyticsContext(), submissionKey.idempotencyKey)
+                        generationAnalytics.event(template.analyticsContext(), "face_swap_check_coin_result", mapOf("coin_balance_status" to if(diamondBalance >= template.quotedDiamondCost) "sufficient" else "insufficient", "need_coin" to template.quotedDiamondCost, "user_coin" to diamondBalance))
+                        generationAnalytics.submit(template.analyticsContext(), submissionKey.idempotencyKey)
                         submitted = true
+                        val submittedAtMillis = System.currentTimeMillis()
                         val task = repository.createVisualGenerationTask(
                             modality = template.modality,
                             templateId = template.templateId,
@@ -5397,6 +5479,9 @@ private fun UploadPhotoScreen(
                                 quality = template.quality,
                                 diamondCost = task.diamondCost,
                                 source = template.source,
+                                submittedAtMillis = submittedAtMillis,
+                                videoDurationSeconds = task.resource?.durationSeconds?.takeIf { it > 0 },
+                                templateVip = template.vip,
                             ),
                         )
                         showUploadMessage(taskCreatedPattern.format(task.taskId.take(8), task.status))
@@ -5417,6 +5502,7 @@ private fun UploadPhotoScreen(
                         )
                         val topUpRouteDelayMillis = generationTopUpRouteDelayMillis(error.message)
                         if (topUpRouteDelayMillis != null) {
+                            generationAnalytics.event(template.analyticsContext(), "face_swap_redirect_coin_shop", mapOf("source" to "face_swap_coin_insufficient"))
                             delay(topUpRouteDelayMillis)
                             onInsufficientBalanceTopUp()
                         }

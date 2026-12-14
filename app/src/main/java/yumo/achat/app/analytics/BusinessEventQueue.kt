@@ -54,9 +54,11 @@ internal class BusinessEventQueue(
         val sent = channel.trySend(
             BusinessEvent(
                 name = name,
-                parameters = businessRevenueParameters(name, parameters) + mapOf(
+                parameters = businessRevenueParameters(name, parameters) +
+                    (if (mode in setOf("A", "B")) mapOf("side_type" to "${mode}_side") else emptyMap()) + mapOf(
                     "event_id" to UUID.randomUUID().toString(),
                     "event_time" to eventTime,
+                    "timestamp" to eventTime,
                     "session_id" to sessionId,
                     "app_mode" to mode,
                 ),

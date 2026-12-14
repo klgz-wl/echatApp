@@ -46,6 +46,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.collect
 import yumo.achat.app.ui.live.LocalLiveAnalytics
 import yumo.achat.app.R
@@ -80,8 +81,15 @@ internal fun ZorvHomeFeed(
     onPreviewTopUp: () -> Unit = onBalance,
     onPreviewWatch: (String, String, Int, Boolean) -> Unit = { _, _, _, _ -> onPreviewTopUp() },
     feedViewModel: HomeFeedViewModel? = null,
+    tracker: yumo.achat.core.analytics.EventTracker? = null,
     onOpenLive: (HomeFeedItem) -> Unit = {},
 ) {
+    fun product(name: String, properties: Map<String, Any> = emptyMap()) {
+        tracker?.trackProduct(name, mapOf("page_name" to "home", "page_variant" to "feed", "source" to "home_feed") + properties, userId)
+    }
+    fun cardProperties(entry: HomeFeedEntry) = mapOf<String, Any>("card_id" to entry.item.resourceId,
+        "card_type" to when(entry.item.kind) { "live_persona" -> "live"; "short_drama" -> "short_drama"; else -> "video" }, "card_index" to entry.absoluteIndex + 1)
+    fun cardClick(entry: HomeFeedEntry, target: String) { product("feed_card_click", cardProperties(entry) + mapOf("target_page" to target)) }
     val dramaAnalytics = LocalDramaAnalytics.current
     val liveAnalytics = LocalLiveAnalytics.current
     val scope = rememberCoroutineScope()
@@ -108,6 +116,12 @@ internal fun ZorvHomeFeed(
         if(!prepareEnabled || !hasEntries){warmup.clear();videoBuffer.update(emptyList(),0);templateBuffer.update(emptyList(),0,false)}
         if(!hasEntries)completedPreviews=arrayListOf()
     }
+    var lastIndex by remember { mutableIntStateOf(1) }
+    DisposableEffect(visible, foreground) {
+        val started = android.os.SystemClock.elapsedRealtime()
+        onDispose { if (visible && foreground) product("feed_leave", mapOf("stay_duration" to android.os.SystemClock.elapsedRealtime() - started, "last_card_index" to lastIndex, "leave_type" to if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) "app_background" else "jump_to_other_page")) }
+    }
+    LaunchedEffect(controller.error) { if(controller.error) product("feed_error", mapOf("error_code" to "feed_unavailable", "error_msg" to "Feed unavailable")) }
     if (!visible) return
     Column(Modifier.fillMaxSize().background(Color(0xFF070613)).statusBarsPadding().navigationBarsPadding()) {
         ZorvBrandHeader(balance, isVip, onSettings, onSubscription, onBalance)
@@ -117,7 +131,29 @@ internal fun ZorvHomeFeed(
                 if (controller.empty) controller::refresh else controller::retry, Modifier.weight(1f))
         } else {
             val pager = rememberPagerState(initialPage = savedHomePage.coerceIn(controller.entries.indices)) { controller.entries.size }
-            LaunchedEffect(pager.currentPage) { savedHomePage = pager.currentPage }
+            LaunchedEffect(pager.settledPage) {
+                val next = pager.settledPage
+                if(next != savedHomePage) product("feed_card_slide", mapOf("from_card_index" to savedHomePage + 1, "to_card_index" to next + 1, "slide_direction" to if(next > savedHomePage) "up" else "down"))
+                savedHomePage = next; lastIndex = next + 1
+            }
+            LaunchedEffect(controller) {
+              lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                withFrameNanos { }; withFrameNanos { }
+                product("feed_home_view", mapOf("load_duration" to (System.nanoTime() / 1_000_000 - controller.initialRequestStartedMillis).coerceAtLeast(0), "feed_init_count" to pager.layoutInfo.visiblePagesInfo.size))
+                awaitCancellation()
+              }
+            }
+            LaunchedEffect(pager, lifecycle) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    snapshotFlow { pager.layoutInfo.let { layout -> layout.visiblePagesInfo.filter { page ->
+                        layout.pageSize > 0 && (minOf(page.offset + layout.pageSize, layout.viewportEndOffset) - maxOf(page.offset, layout.viewportStartOffset)).coerceAtLeast(0).toLong() * 2 >= layout.pageSize
+                    }.mapNotNull { controller.entries.getOrNull(it.index) } } }.collectLatest { visibleEntries ->
+                        val exposedAt = android.os.SystemClock.elapsedRealtime()
+                        delay(300)
+                        visibleEntries.filter { it.item.kind in setOf("video_template", "short_drama", "live_persona") }.forEach { product("feed_card_expose", cardProperties(it) + mapOf("card_expose_duration" to android.os.SystemClock.elapsedRealtime() - exposedAt)) }
+                    }
+                }
+            }
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             val expose by rememberUpdatedState(onExpose)
             val entries = controller.entries
@@ -179,11 +215,12 @@ internal fun ZorvHomeFeed(
                     "video_template", "image_template" -> CompositionLocalProvider(LocalHomeTemplatePlayback provides
                         if(active)HomeTemplatePlayback(templateBuffer,entry.key,index){startupSettled=true} else null) {
                         HomeFeaturedCard(item.visualTemplate(), active, playbackEnabled,
-                            useEnabled = item.generationTemplate() != null) {onUse(item.generationTemplate())}
+                            useEnabled = item.generationTemplate() != null) {cardClick(entry,"face_swap_page");onUse(item.generationTemplate())}
                     }
                     "short_drama" -> {
                         ShortDramaHomeCard(item,gateway,active,playbackEnabled,
                             onOpen={
+                                cardClick(entry,"drama_player")
                                 dramaAnalytics.entrySource="home_short_drama";dramaAnalytics.dramaId=item.resourceId
                                 dramaAnalytics.event("feature_click", mapOf("action" to "short_drama_open","drama_id" to item.resourceId,"page" to "home","module" to "short_drama","position" to (index+1)))
                                 dramaAnalytics.event("short_drama_home_entry_click", mapOf("drama_id" to item.resourceId, "page" to "home", "module" to "short_drama", "position" to (index+1)))
@@ -193,13 +230,14 @@ internal fun ZorvHomeFeed(
                             sharedWarmup=warmup,preparedEntry=entry,videoBuffer=videoBuffer,onStartupSettled={if(active)startupSettled=true},
                             onTopUp=onPreviewTopUp,
                             onWatchPaid={episode ->
+                                cardClick(entry,"drama_player")
                                 dramaAnalytics.event("feature_click", mapOf("action" to "short_drama_open","drama_id" to item.resourceId,"episode_id" to episode.episodeId,"page" to "home","module" to "short_drama","position" to (index+1)))
                                 dramaAnalytics.event("short_drama_home_entry_click", mapOf("drama_id" to item.resourceId, "episode_id" to episode.episodeId, "entry_source" to "home_short_drama", "page" to "home", "module" to "short_drama", "position" to (index+1), "action" to "watch_paid"))
                                 savedHomePage=index;onPreviewWatch(item.resourceId,episode.episodeId,requireNotNull(episode.amount),balance>=requireNotNull(episode.amount))},
                             completed=entry.key in completedPreviews,
                             onPreviewCompleted={completedPreviews=ArrayList((completedPreviews+entry.key).distinct())})
                     }
-                    "live_persona" -> HomeLiveResourceCard(item, active, playbackEnabled) { savedHomePage=index; onOpenLive(item) }
+                    "live_persona" -> HomeLiveResourceCard(item, active, playbackEnabled) { cardClick(entry,"live_room"); savedHomePage=index; onOpenLive(item) }
                     else -> HomeOtherResourceCard(item, active, playbackEnabled)
                 }
             }

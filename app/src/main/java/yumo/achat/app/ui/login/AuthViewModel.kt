@@ -31,6 +31,7 @@ internal class AuthAttributionUi(private val runtime: AppsFlyerBackendAttributio
 
 internal class AuthViewModel(application: Application) : AndroidViewModel(application) {
     val repository = createAchatRepository(application)
+    private val telemetry = yumo.achat.app.analytics.LoginTelemetry(application)
     val shortMenuAccess = ShortMenuAccessController(viewModelScope,loadIsB={owner ->
         if(currentMenuOwner()!=owner)throw CancellationException("Menu account changed")
         val profile=repository.userProfileSnapshot()
@@ -107,6 +108,7 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
 
     private suspend fun submit(account: String?, password: String?, onAuthFlowStart: () -> Unit): Pair<AuthSession, UserProfile> {
         val generation = operationGeneration
+        telemetry.start(account == null)
         return try {
             submitOwned(account, password, onAuthFlowStart, generation)
         } catch (error: Exception) {
@@ -115,6 +117,7 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
                 checkOperation = { checkOperation(generation) },
                 savedSession = repository::savedSession,
             )
+            if (error !is CancellationException && pendingAuthenticatedSession == null) telemetry.failure(error, account == null)
             throw error
         }
     }
@@ -157,6 +160,7 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
                     else repository.register(account, requireNotNull(password))).also {
                         checkOperation(generation)
                         pendingAuthenticatedSession = it
+                        telemetry.success(it.userId, account == null)
                     }
                 },
                 profile = ::loadProfileForSide,
@@ -165,6 +169,7 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
         checkOperation(generation)
         pendingAuthenticatedSession = null
         bindShortMenu(result.first,result.second,sideRevision)
+        telemetry.entered(result.first.userId, runtime?.snapshots()?.value, runtime?.isAttributionComplete() == true, result.second.isNew)
         return result
     }
 

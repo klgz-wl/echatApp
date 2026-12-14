@@ -384,7 +384,7 @@ class ShortDramaPlaybackControllerTest {
             val gateway=Gateway().apply{unlocked=false;failure="HOME_NETWORK_ERROR"};val events=OutcomeEvents()
             val c=ShortDramaPlaybackController(gateway,scope,Store()).apply{analytics=DramaAnalytics(events){"user"}}
             c.startConfirmedUnlock("d","a",5);gateway.failure=null;c.retry()
-            val results=events.values.filter{it.first=="short_drama_unlock_result"}.map{it.second}
+            val results=events.values.filter{it.first in setOf("short_drama_unlock_result", "short_ep_unlock_success")}.map{it.second}
             assertEquals(listOf("unknown","success"),results.map{it["status"]})
             assertEquals(results.first()["request_id"],results.last()["request_id"])
             assertTrue(results.first()["request_id"].toString().matches(Regex("[0-9a-f]{64}")))
@@ -449,7 +449,7 @@ class ShortDramaPlaybackControllerTest {
                 val events=OutcomeEvents();val gateway=Gateway().apply{unlocked=false;failure=code;failureStatus=status}
                 val c=ShortDramaPlaybackController(gateway,scope,Store()).apply{analytics=DramaAnalytics(events){"user"}}
                 c.startConfirmedUnlock("d","a",5)
-                val result=events.values.single{it.first=="short_drama_unlock_result"}.second
+                val result=events.values.single{it.first=="short_ep_unlock_fail"}.second
                 assertEquals("rejected",result["status"]);assertEquals(reason,result["fail_reason"])
                 assertEquals(5L,result["diamond_cost"])
             }finally{scope.cancel()}

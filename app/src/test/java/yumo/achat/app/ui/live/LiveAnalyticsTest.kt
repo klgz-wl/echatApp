@@ -36,6 +36,11 @@ class LiveAnalyticsTest {
             override fun track(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) { error("sink down") }
         }, { "owner" }).event("feature_click")
     }
+    @Test fun `spreadsheet gift cost survives privacy allowlist`() {
+        val tracker = Recorder()
+        LiveAnalytics(tracker, { "owner" }).event("live_public_gift_click", mapOf("gift_id" to "gift", "gift_cost" to 50L))
+        assertEquals(50L, tracker.properties["gift_cost"])
+    }
     private class Recorder: EventTracker {
         var properties = emptyMap<String, Any>(); var user: String? = null; var product = false
         override fun track(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) = Unit

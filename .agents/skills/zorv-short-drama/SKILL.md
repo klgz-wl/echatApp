@@ -160,3 +160,26 @@ description: Use when implementing or verifying Zorv short-drama discovery, hist
 ## Portable short-drama analytics handoff
 
 - Maintain `docs/短剧跨App埋点接入指南.md` as a standalone Markdown contract grounded in current event call sites. Include routing, field types and conditional requirements, actual enums, exposure/playback/unlock ownership and dedupe, canonical versus compatibility events, examples, failure classifications and acceptance cases. Distinguish recommendations from current behavior (no summary before first playback; home_entitled is authorized playback, not restricted preview; watch_summary is reserved without call sites). Do not imply online collection acceptance or universal HTTP ingestion endpoints.
+
+## Approved spreadsheet analytics (2026-12-14)
+
+- Spreadsheet Short sheet supersedes legacy event spelling. DramaAnalytics projects authoritative legacy facts once into short_home/short_top10/short_all/short_player events; do not emit a second spreadsheet event beside the same projection. Playback start/pause use native transitions; buffering is not user pause. Leave measures page time separately from watched time. Selector clicks report even when the current tile is selected and never buy.
+- Latest user-approved subtitle contract allows `none`: offer the resource-backed Off selection and report `subtitle_language=none`; keep actual media track IDs/languages for enabled subtitles.
+- Banner API has no banner_type; history has last_episode_id but no seconds. Omit those fields pending backend support. A missing episode amount is unknown, not a fabricated free entitlement. Unlock API confirms success but returns no actual debit/balance; `diamond_cost` remains labeled episode_quote and must not be summed as authoritative coin consumption.
+
+### Short sheet row acceptance ledger
+
+- Rows 17/29/33: exact view names after successful data and a Compose frame; Home additionally waits for settled banner artwork (or confirmed empty ads). Duration is monotonic milliseconds; list exposure remains clipped-area+dwell gated.
+- Rows 18–19: exact banner names/index, real ID and source; banner_type unavailable from ad API, omitted.
+- Rows 20–27/30–35: per-card names distinguish home/rank/all, real drama names and one-based indexes/ranks; more/expand actions project once. Row21 last_play_position unavailable from history API, omitted.
+- Row28: settings action before navigation, source short_home_setting.
+- Row36: real detail+episode rights and rendered-frame view. Unknown amount retains unknown rights rather than declaring free.
+- Rows37–39: native start/pause seconds (buffering excluded), page leave seconds and visible-segment stay duration including pages with no playback; each lifecycle pause ends one segment with app_background, disposal cannot duplicate it, and resume starts a fresh segment excluding background time. Legacy watch summaries remain separate operational facts.
+- Rows40–46: episode button/panel/item (including current item), selected speed/subtitle including none, audio state, natural finish with real ordered next episode metadata; final episode omits nonexistent next fields.
+- Row47: authoritative VIP rejection only. VIP pass remains unfulfilled: can_play alone also represents purchased access; no documented positive VIP access_reason has been supplied. Do not guess an enum.
+- Rows48/50: redirect events at actual user navigation with episode IDs and short_vip_limit/short_coin_limit.
+- Row49: real wallet/quote check at explicit purchase gate. Automatic next-episode balance check remains unfulfilled because playback controller has no authoritative wallet ingress; do not use a default zero balance as a fact.
+- Row51: purchase-confirm event only after explicit action and sufficient wallet. No additional purchase side effects.
+- Rows52–53: one projection from authoritative unlock API success or definitive rejection, hashed original request_id, real rights and controlled error classification. Unknown transport outcomes remain unknown legacy facts. VIP-only zero-cost success remains unfulfilled without documented authoritative positive VIP access_reason. No cost_coin is emitted; returned unlock response lacks actual debit.
+- Rows54–66: shared profile/subscription/coin/payment owners, outside Short implementation ownership; require shared acceptance ledger.
+- Local validation: focused projection/ingress/privacy/unknown-rights tests added; existing unlock retry tests updated to migrated names. Coordinated Gradle/payment regression and platform ingestion evidence remain separate requirements.

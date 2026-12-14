@@ -25,6 +25,9 @@ internal data class TrackedGenerationTask(
     val diamondCost: Int = 0,
     val source: String = "",
     val viewed: Boolean = false,
+    val submittedAtMillis: Long = 0,
+    val videoDurationSeconds: Int? = null,
+    val templateVip: Boolean = false,
 ) {
     val isFinished: Boolean
         get() = isVisualGenerationFinished(status)
@@ -67,6 +70,9 @@ internal fun VisualGenerationTask.toTrackedGenerationTask(
         diamondCost = diamondCost,
         source = previous?.source.orEmpty(),
         viewed = previous?.viewed == true,
+        submittedAtMillis = previous?.submittedAtMillis ?: 0,
+        videoDurationSeconds = resource?.durationSeconds?.takeIf { it > 0 } ?: previous?.videoDurationSeconds,
+        templateVip = previous?.templateVip ?: false,
     )
 
 internal fun VisualResource.toTrackedGenerationTask(defaultTitle: String): TrackedGenerationTask =
@@ -130,6 +136,9 @@ internal fun encodeTrackedGenerationTasks(tasks: List<TrackedGenerationTask>): S
                 .put("quality", task.quality)
                 .put("diamond_cost", task.diamondCost)
                 .put("source", task.source)
+                .put("submittedAtMillis", task.submittedAtMillis)
+                .put("templateVip", task.templateVip)
+                .put("videoDurationSeconds", task.videoDurationSeconds)
                 .put("viewed", task.viewed),
         )
     }
@@ -161,6 +170,9 @@ internal fun decodeTrackedGenerationTasks(value: String?): List<TrackedGeneratio
                         quality = item.optString("quality"),
                         diamondCost = item.optInt("diamond_cost", 0),
                         source = item.optString("source"),
+                        submittedAtMillis = item.optLong("submittedAtMillis"),
+                        templateVip = item.optBoolean("templateVip"),
+                        videoDurationSeconds = item.optInt("videoDurationSeconds").takeIf { it > 0 },
                         viewed = if (item.has("viewed")) {
                             item.optBoolean("viewed", false)
                         } else {

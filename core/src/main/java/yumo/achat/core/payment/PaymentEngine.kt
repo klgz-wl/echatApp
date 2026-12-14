@@ -573,6 +573,11 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             val response = knownStatus ?: if (closing) repository.close(record.orderId!!, session) else repository.status(record.orderId!!, session)
             owner(session)
             if (response.orderId != record.orderId) throw PaymentFailure.InvalidResponse
+            if (!response.successful) tracker.spreadsheetPaymentResult(false,
+                if (response.status == "cancelled") "cancel" else if (response.terminalFailure) "fail" else "pending",
+                paymentValues(record, if (response.terminalFailure) "failed" else "pending", "backend_status") +
+                    if (response.terminalFailure) mapOf("error_code" to "payment_order_failed", "error_msg" to "payment_order_failed") else emptyMap(),
+                record.userId, record.orderId ?: record.key)
             next = when {
                 response.successful -> record.copy(stage = PaymentStage.SUCCESS, error = null)
                 record.locallyReleased && response.status != "paid" -> record
@@ -600,6 +605,7 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
+            tracker.spreadsheetPaymentResult(false, "pending", paymentValues(record, "pending", "backend_status"), record.userId, record.orderId ?: record.key)
             owner(session)
             next = if (record.locallyReleased || record.stage == PaymentStage.AWAITING_FULFILLMENT) record
             else if ((failure as? PaymentFailure.Http)?.status == 403)
@@ -771,6 +777,10 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
                 fulfilled=query(record,session,closing=false,publish=present).stage==PaymentStage.SUCCESS
                 return@guarded
             }
+            if (userCancelled && sdkLaunchAccepted) tracker.spreadsheetPaymentResult(false, "cancel",
+                paymentValues(record, "cancelled", "store_result"), record.userId, record.orderId ?: record.key)
+            else if (pendingStorePurchase || cancelledOrUnavailable || failed) tracker.spreadsheetPaymentResult(false, "pending",
+                paymentValues(record, "pending", "store_result"), record.userId, record.orderId ?: record.key)
             // Only an explicit Play cancellation releases this order's amount selection.
             // 不把 consume 完成当作已发币，继续等真实充值通知。
             val now = clock.now()

@@ -37,7 +37,7 @@ internal class DramaAnalytics private constructor(
 
     fun event(name: String, properties: Map<String, Any> = emptyMap(), onceKey: String? = null) {
         try {
-            if (!isOwner() || name !in EVENTS) return
+            if (!isOwner() || (name !in EVENTS && name !in SPREADSHEET_EVENTS)) return
             val explicitSource = (properties["source"] as? String)?.takeIf { it in SOURCES }
             val pageSource = when ((properties["page"] ?: properties["page_name"]) as? String) {
                 "home" -> "home"
@@ -66,12 +66,14 @@ internal class DramaAnalytics private constructor(
                 put("source", explicitSource ?: pageSource ?: source ?: if ((get("entry_source") as? String).orEmpty().startsWith("home_")) "home" else "short")
                 if (name in COMPATIBILITY) put("analytics_role", "compatibility")
             }
-            tracker.trackProduct(name, parameters, userId(), onceKey)
+            val projected = projectDramaSpreadsheetEvent(name, parameters)
+            tracker.trackProduct(projected.first, projected.second, userId(), onceKey)
         } catch (_: Exception) { /* Telemetry cannot affect media, permission, storage or purchases. */ }
     }
 
     companion object {
-        private val SOURCES = setOf("home", "short", "video", "image", "live")
+        private val SPREADSHEET_EVENTS = setOf("short_home_view", "short_top10_view", "short_all_view", "short_home_setting_click", "short_player_leave", "short_next_ep_check_vip", "short_redirect_subscribe", "short_redirect_coin_shop", "short_player_ep_btn_click", "short_player_audio_toggle", "short_episode_select_view", "short_episode_item_click", "short_player_subtitle_click", "short_player_play", "short_player_pause", "short_episode_finish", "short_next_ep_check_coin", "short_ep_pay_confirm_click")
+        private val SOURCES = setOf("bottom_tab_short", "short_home_banner", "short_home_history", "short_home_top10", "short_home_all_drama", "short_player_episode", "short_top10_more", "short_all_more", "short_home_setting", "short_vip_limit", "short_coin_limit", "home", "short", "video", "image", "live")
         private val COMMERCE = setOf("short_drama_subscription_open", "short_drama_coin_page_expose")
         private val COMPATIBILITY = COMMERCE + setOf("short_drama_tab_click", "short_drama_page_expose", "short_drama_detail_expose", "short_drama_banner_click", "short_drama_history_click",
             "short_drama_top10_click", "short_drama_all_click", "short_drama_home_entry_click")
@@ -84,7 +86,7 @@ internal class DramaAnalytics private constructor(
             "short_drama_subscription_open", "short_drama_coin_page_expose", "short_drama_unlock_expose", "short_drama_unlock_click",
             "short_drama_card_expose", "short_drama_load_result", "short_drama_unlock_result", "short_drama_playback_result",
             "short_drama_watch_summary", "short_drama_view_end")
-        private val FIELDS = setOf("drama_id", "episode_id", "episode_index", "entry_source", "source", "page", "page_name", "page_variant",
+        private val FIELDS = setOf("drama_name", "banner_type", "banner_index", "history_index", "top_rank", "card_index", "episode_right_type", "next_episode_right_type", "next_episode_id", "load_duration", "show_type", "play_position", "last_play_position", "stay_duration", "play_speed", "subtitle_language", "audio_status", "check_result", "coin_balance_status", "need_coin", "user_coin", "error_code", "error_msg", "drama_id", "episode_id", "episode_index", "entry_source", "source", "page", "page_name", "page_variant",
             "module", "position", "rank", "banner_id", "item_count", "total_loaded", "has_more", "page_no", "sort", "tag", "action",
             "from_tab", "to_tab", "tab_name", "previous_tab", "is_reselect", "from_episode_id", "to_episode_id", "selection_type",
             "language", "previous_language", "speed", "previous_speed", "price", "balance", "trigger", "play_type", "watch_duration_ms",
@@ -132,4 +134,84 @@ internal fun TrackDramaCommercePresentation(analytics: DramaAnalytics, subscript
             kotlinx.coroutines.awaitCancellation()
         }
     }
+}
+
+/** One projection at the authoritative ingress, so legacy facts cannot count twice. */
+internal fun projectDramaSpreadsheetEvent(name: String, values: Map<String, Any>): Pair<String, Map<String, Any>> {
+    val p = values.toMutableMap()
+    val variant = values["page_variant"] ?: values["page"]
+    val list = variant == "short_rank"
+    val all = variant == "short_all"
+    val module = values["module"]
+    val projected = when(name) {
+        "short_drama_banner_expose" -> "short_home_banner_expose"
+        "short_drama_banner_click" -> "short_home_banner_click"
+        "short_drama_history_click" -> "short_home_history_click"
+        "short_drama_top10_click" -> if(list) "short_top10_drama_click" else "short_home_top10_click"
+        "short_drama_all_click" -> if(all) "short_all_drama_click" else "short_home_all_drama_click"
+        "short_drama_card_expose" -> when(module) {
+            "history" -> "short_home_history_expose"
+            "top10" -> if(list) "short_top10_drama_expose" else "short_home_top10_expose"
+            "all" -> if(all) "short_all_drama_expose" else "short_home_all_drama_expose"
+            else -> name
+        }
+        "short_drama_section_click" -> when(values["action"]) {
+            "open_top10" -> "short_home_top10_more_click"
+            "open_all" -> "short_home_all_more_click"
+            "expand" -> "short_top10_show_all_click"
+            else -> name
+        }
+        "short_drama_detail_expose" -> "short_player_view"
+        "short_drama_playback_speed_confirm" -> "short_player_speed_click"
+        "short_drama_subtitle_language_confirm" -> "short_player_subtitle_click"
+        "short_drama_unlock_result" -> when(values["status"]) {
+            "success" -> "short_ep_unlock_success"
+            "rejected" -> "short_ep_unlock_fail"
+            else -> name // An uncertain response is never a definitive failure.
+        }
+        else -> name
+    }
+    if(projected != name || name.startsWith("short_") && !name.startsWith("short_drama_")) {
+        p.remove("analytics_role")
+        p["page_name"] = when {
+            projected.startsWith("short_home") -> "short_home"
+            projected.startsWith("short_top10") -> "short_top10"
+            projected.startsWith("short_all") -> "short_all"
+            projected.startsWith("short_episode_select") || projected.startsWith("short_episode_item") -> "short_episode_select"
+            else -> "short_player"
+        }
+        p["page_variant"] = when(p["page_name"]) { "short_home" -> "feed"; "short_top10", "short_all" -> "list"; else -> "normal" }
+        val source = when {
+            projected.contains("banner") -> "short_home_banner"
+            projected.contains("history") -> "short_home_history"
+            projected == "short_top10_show_all_click" -> "short_top10"
+            projected.contains("top10") -> "short_home_top10"
+            projected == "short_all_drama_click" -> "short_all_more"
+            projected == "short_home_view" -> "bottom_tab_short"
+            projected.contains("all") -> "short_home_all_drama"
+            projected == "short_player_view" -> when(values["entry_source"]) {
+                "short_banner" -> "short_home_banner"
+                "short_history" -> "short_home_history"
+                "short_top10" -> "short_home_top10"
+                "short_all" -> "short_home_all_drama"
+                else -> values["entry_source"] as? String
+            }
+            else -> null
+        }
+        source?.let { p["source"] = it }
+        values["position"]?.let { p[when(module) {"banner"->"banner_index";"history"->"history_index";"top10"->"top_rank";else->"card_index"}] = it }
+        values["rank"]?.let { p["top_rank"] = it }
+        values["speed"]?.let { p["play_speed"] = it }
+        values["language"]?.let { p["subtitle_language"] = it }
+        if(projected == "short_ep_unlock_fail") { p["error_code"] = values["fail_reason"] ?: "unknown"; p["error_msg"] = values["fail_reason"] ?: "unknown" }
+    }
+    return projected to p
+}
+
+internal fun dramaEpisodeRightType(episode: yumo.achat.core.backend.ShortDramaEpisode): String = when {
+    episode.vip && (episode.amount ?: 0) > 0 -> "vip_and_pay"
+    episode.vip && episode.amount == 0 -> "vip_only"
+    (episode.amount ?: 0) > 0 -> "pay_only"
+    episode.amount == 0 -> "free"
+    else -> "unknown"
 }

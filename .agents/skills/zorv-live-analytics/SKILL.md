@@ -30,3 +30,7 @@ description: Implement or review Zorv live product analytics, event routing, roo
 ## Live catalog card label
 
 - Home live cards and Live catalog cards share the same translucent rounded LIVE label with a red dot. Catalog labels sit at the top start above cover/preview/gradient, independently of optional top-end persona badges. This presentation adds no analytics or playback behavior.
+
+## Approved spreadsheet override (2026-12-14)
+
+The approved spreadsheet and [spreadsheet analytics contract](../spreadsheet-product-analytics/SKILL.md) supersede legacy event names and field semantics. Preserve protocol ownership and native playback facts. Unknown balances, actual debits, minute charges, server report acceptance and fulfillment returns must not be inferred from quotes or UI timers.

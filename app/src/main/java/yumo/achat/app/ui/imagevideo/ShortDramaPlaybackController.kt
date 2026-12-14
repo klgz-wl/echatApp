@@ -24,8 +24,10 @@ class ShortDramaPlaybackController(
     internal var analyticsPage:String = "short_drama_player"
     internal var analyticsClock:()->Long = android.os.SystemClock::elapsedRealtime
     private var analyticsRetry=false
+    private var subtitlesDisabled = false
     private fun contentProperties(id:String?=episode?.episodeId):Map<String,Any> = buildMap {
         dramaId?.let{put("drama_id",it)};id?.let{put("episode_id",it)}
+        episode?.takeIf {it.episodeId==id}?.let {put("episode_right_type",dramaEpisodeRightType(it))}
         put("entry_source",if(analyticsPage=="home")"home_short_drama"else analytics.entrySource)
         put("page_name",analyticsPage);put("page_variant",analyticsPage)
         put("source",if(analyticsPage=="home")"home"else analytics.source?:if(analytics.entrySource.startsWith("home_"))"home"else"short")
@@ -130,11 +132,13 @@ class ShortDramaPlaybackController(
         val e=episode ?: return false
         val amount=e.amount?.takeIf {it>0} ?: return false
         if(accessAction(e.accessReason)==DramaPlaybackAction.VipRequired)return false
+        analytics.event("short_next_ep_check_coin",contentProperties()+mapOf("next_episode_id" to e.episodeId,"need_coin" to amount,"user_coin" to balance,"coin_balance_status" to if(balance>=amount) "sufficient" else "insufficient"))
         if(balance<amount || action==DramaPlaybackAction.TopUpRequired) {
             rechargeEpisode=RechargeEpisode(requireNotNull(dramaId),e.episodeId,amount)
             action=DramaPlaybackAction.TopUpRequired
             return true
         }
+        analytics.event("short_ep_pay_confirm_click",contentProperties()+mapOf("need_coin" to amount,"source" to "short_player_episode"))
         startConfirmedUnlock(requireNotNull(dramaId),e.episodeId,amount)
         return false
     }
@@ -202,7 +206,7 @@ class ShortDramaPlaybackController(
         subtitleJob?.cancel()
         val subtitleSerial=++subtitleVersion
         subtitleMedia=null
-        val track=value.subtitles.firstOrNull {it.trackId==selectedSubtitleId} ?: value.subtitles.firstOrNull()
+        val track=if(subtitlesDisabled) null else value.subtitles.firstOrNull {it.trackId==selectedSubtitleId} ?: value.subtitles.firstOrNull()
         selectedSubtitleId=track?.trackId
         if(track==null)subtitleMedia=null
         val resolved = loadOutcome("media","resolve"){
@@ -286,6 +290,7 @@ class ShortDramaPlaybackController(
     fun selectSubtitle(id: String?) {
         if (closed) return
         subtitleJob?.cancel(); val serial = ++subtitleVersion; val version = generation
+        subtitlesDisabled = id == null
         selectedSubtitleId = id; subtitleMedia = null
         if (errorCode == "DRAMA_SUBTITLE_ERROR") { errorCode = null; action = DramaPlaybackAction.None }
         scheduleRenewal()

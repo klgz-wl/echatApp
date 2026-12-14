@@ -38,7 +38,8 @@ internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRech
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer);reportJob?.cancel()}
     }
-    fun closeRoom(){if(state.privateActive)controller.requestEnd()else onLeave()}
+    LaunchedEffect(controller,state.visitId){withFrameNanos{};controller.rendered()}
+    fun closeRoom(){controller.closeClicked();if(state.privateActive)controller.requestEnd()else onLeave()}
     BackHandler { when {
         state.privateUnavailableNotice->controller.dismissPrivateUnavailable()
         showReport->{showReport=false;reportJob?.cancel()}
@@ -61,7 +62,7 @@ internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRech
         LiveRoomUi(state.name,state.avatarUrl,state.audience,state.privateActive,
             state.media!=null,state.elapsedSeconds,state.muted,
             state.messages.map{LiveMessageUi(it.id,it.name,it.text,own=it.own,gift=it.gift,giftIcon=it.giftIcon)},state.busy,visibleError,state.commentSentSerial,state.lastSentComment),
-        onClose=::closeRoom,onMute=controller::toggleMute,onReport={if(!showReport){reportEvent("report_open");showReport=true}},
+        onClose=::closeRoom,onMute=controller::toggleMute,onReport={if(!showReport){reportEvent("report_open");analytics.event("live_report_click",context()+mapOf("source" to "live_room"));showReport=true}},
         onTip={controller.openGifts(false)},
         onPrivate={controller.openQuote(availableBalance)},onActions={controller.openGifts(true)},
         onSend=controller::sendComment,onRetry=controller::retry,
@@ -69,7 +70,8 @@ internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRech
     )
     if(state.giftPanelVisible&&!rechargeVisible)LiveGiftSheet(
         state.gifts.map{LiveGiftUi(it.id,it.name,it.price,it.icon,it.scope=="private")},state.busy,state.busy,visibleError,
-        onGift={gift->if(gift.privateOnly&&!state.privateActive){controller.dismissGifts();controller.openQuote(availableBalance)}else controller.sendGift(gift.id)},
+        onGift={gift->analytics.event(if(gift.privateOnly&&!state.privateActive)"live_private_gift_click_normal_room"else if(state.privateActive)"live_private_gift_click"else"live_public_gift_click",context()+buildMap{put("gift_id",gift.id);put("gift_cost",gift.price);availableBalance?.let{put("user_coin",it)}});if(gift.privateOnly&&!state.privateActive){controller.dismissGifts();controller.openQuote(availableBalance)}else controller.sendGift(gift.id)},
+        onExpose={gift->analytics.event("live_gift_expose",context()+mapOf("gift_id" to gift.id,"gift_cost" to gift.price,"tab_type" to if(gift.privateOnly)"private_gift"else"public_gift"))},
         onClose=controller::dismissGifts,onRetry={controller.openGifts(state.privateActive)},
     )
     if(state.phase in setOf(LiveRoomPhase.QUOTE,LiveRoomPhase.CONFIRMING)&&!rechargeVisible&&!state.requiresRecharge) {

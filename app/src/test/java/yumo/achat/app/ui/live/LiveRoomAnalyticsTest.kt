@@ -101,9 +101,15 @@ class LiveRoomAnalyticsTest {
    val room=LiveRoomController(api,scope,MemoryLiveOperationStore(),"persona","Name",null,elapsedMillis={100},analytics=LiveAnalytics(events,{"user"},{owner}))
    room.enter();room.openQuote();room.confirmPrivate();delay(2050)
    val first=room.state.media!!.version
+   assertTrue(events.values.none{it.first=="live_private_room_enter"})
    room.mediaStarted(first);room.mediaStarted(first);room.mediaFailed(first);room.retry()
    val retry=room.state.media!!.version
    room.mediaStarted(retry);room.mediaEnded(retry)
+   val entered=events.values.single{it.first=="live_private_room_enter"}.second
+   assertEquals("persona",entered["anchor_id"])
+   assertEquals("session",entered["live_session_id"])
+   assertFalse(entered.containsKey("prepay_coin"))
+   assertFalse(entered.containsKey("balance_after"))
    val facts=events.values.filter{it.first=="live_playback"&&it.second["room_mode"]=="private"}
    assertEquals(listOf("started","failed","completed"),facts.map{it.second["status"]})
    assertEquals(1,facts.map{it.second["play_instance_id"]}.distinct().size)

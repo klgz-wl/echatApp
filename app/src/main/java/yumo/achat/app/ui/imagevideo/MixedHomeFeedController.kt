@@ -27,6 +27,8 @@ internal class MixedHomeFeedController(
     private val isOwner: suspend () -> Boolean = { true },
     private val analytics: LiveAnalytics = LiveAnalytics.None,
 ) {
+    var initialRequestStartedMillis: Long = 0
+        private set
     var entries by mutableStateOf<List<HomeFeedEntry>>(emptyList())
         private set
     var loading by mutableStateOf(false)
@@ -126,6 +128,7 @@ internal class MixedHomeFeedController(
                     try {
                         val current = batch
                         if (current == null) {
+                            if (initialRequestStartedMillis == 0L) initialRequestStartedMillis = System.nanoTime() / 1_000_000
                             val result = HomeLoadDiagnostics.timed("feed") {gateway.homeFeed(requestId)}
                             if (!owns(token)) return@launch
                             analytics.event("feed_load_result", mapOf("source" to "home", "is_success" to true,

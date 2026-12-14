@@ -74,6 +74,7 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
         val lease = admission.tryAcquire() ?: return
         val revision = mutable.value.revision + 1
         mutable.value = CoinPurchaseState(session.epoch, CoinPurchaseStatus.BUSY, revision = revision)
+        val attemptId = java.util.UUID.randomUUID().toString()
         var reportedOrder: String? = null
         var price: Double? = null
         var priceAmountMicros: Long? = null
@@ -147,6 +148,16 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
                     (result as? ConsumablePurchaseResult.Failure)?.let { failure ->
                         if(failure.stage==ConsumablePurchaseStage.PRODUCT_QUERY)productQueryResponseCode?:failure.code else failure.code
                     },storePurchaseConfirmed=resolvedStorePurchaseConfirmed(result), orderId=reportedOrder)
+                val canonical = when (result) {
+                    is ConsumablePurchaseResult.Pending -> "pending"
+                    is ConsumablePurchaseResult.Failure -> spreadsheetBillingResult(result.code)
+                    is ConsumablePurchaseResult.Success -> if (config.backendOwnedFulfillment) "pending" else null
+                    else -> null
+                }
+                if (canonical != null) tracker.spreadsheetPaymentResult(false, canonical,
+                    paymentValues(canonical, "store_result") + buildMap<String, Any> {
+                        if (canonical == "fail") { put("error_code", "store_rejected"); put("error_msg", "store_rejected") }
+                    }, session.userId, reportedOrder ?: attemptId)
                 when (result) {
                     is ConsumablePurchaseResult.Success -> {
                         if (!config.backendOwnedFulfillment) {
@@ -157,12 +168,13 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
                     else -> Unit
                 }
             } catch (cancelled: CancellationException) {
+                if (sdkLaunchAccepted) tracker.spreadsheetPaymentResult(false, "pending", paymentValues("pending", "store_result"), session.userId, reportedOrder ?: attemptId)
                 if (mutable.value.epoch == session.epoch && mutable.value.status != CoinPurchaseStatus.COMPLETED) {
                     mutable.value = CoinPurchaseState(session.epoch, if(sdkLaunchAccepted)CoinPurchaseStatus.AWAITING_FULFILLMENT else CoinPurchaseStatus.FAILED, failureStage=activeStage,revision=revision,sdkLaunchAccepted=sdkLaunchAccepted,orderId=reportedOrder)
                 }
                 throw cancelled
             }
-            catch (_: Exception) { mutable.value = CoinPurchaseState(session.epoch, CoinPurchaseStatus.FAILED, failureStage=activeStage,revision=revision,sdkLaunchAccepted=sdkLaunchAccepted,orderId=reportedOrder) }
+            catch (_: Exception) { tracker.spreadsheetPaymentResult(false, "pending", paymentValues("pending", "store_result"), session.userId, reportedOrder ?: attemptId); mutable.value = CoinPurchaseState(session.epoch, CoinPurchaseStatus.FAILED, failureStage=activeStage,revision=revision,sdkLaunchAccepted=sdkLaunchAccepted,orderId=reportedOrder) }
             finally { lease.close() }
         } }catch(cancelled:CancellationException){
             if(mutable.value.epoch==session.epoch&&mutable.value.revision==revision&&mutable.value.status==CoinPurchaseStatus.BUSY)
@@ -192,3 +204,12 @@ internal fun missingConsumableProductCode(result:BillingResult<List<BillingProdu
 
 /** Only PURCHASED resolved by the orchestrator proves a store purchase; launch/cancellation do not. */
 internal fun resolvedStorePurchaseConfirmed(result:ConsumablePurchaseResult<*>):Boolean = result is ConsumablePurchaseResult.Success
+
+/** SDK transport errors leave payment uncertain; only explicit store rejection is failure. */
+internal fun spreadsheetBillingResult(code: Int?, pending: Boolean = false): String = when {
+    pending -> "pending"
+    code == BillingResponseCode.CANCELLED -> "cancel"
+    code in setOf(BillingResponseCode.BILLING_UNAVAILABLE, BillingResponseCode.ITEM_UNAVAILABLE,
+        BillingResponseCode.DEVELOPER_ERROR, BillingResponseCode.FEATURE_NOT_SUPPORTED) -> "fail"
+    else -> "pending"
+}

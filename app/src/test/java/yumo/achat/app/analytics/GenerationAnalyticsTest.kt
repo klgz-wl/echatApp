@@ -16,8 +16,8 @@ class GenerationAnalyticsTest {
         analytics.clickGenerate(context, "request-1")
         analytics.submitResult(context, "request-1", task = task(status = "pending"), error = null)
 
-        assertEquals("request-1", tracker.single("click_generate").parameters["request_id"])
-        assertEquals(9L, tracker.single("click_generate").parameters["diamond_cost"])
+        assertEquals("request-1", tracker.single("face_swap_gen_click").parameters["request_id"])
+        assertEquals(9L, tracker.single("face_swap_gen_click").parameters["quoted_coin"])
         assertEquals("request-1", tracker.single("upload_img_result").parameters["request_id"])
         assertEquals(true, tracker.single("upload_img_result").parameters["is_success"])
     }
@@ -46,9 +46,33 @@ class GenerationAnalyticsTest {
         analytics.terminalResult(context, "request-1", task)
         analytics.terminalResult(context, "request-1", task)
 
-        assertEquals(2, tracker.named("generate_result").size)
-        assertEquals("generation:task-1:terminal", tracker.named("generate_result").first().onceKey)
-        assertEquals(true, tracker.named("generate_result").first().parameters["is_success"])
+        assertEquals(2, tracker.named("face_swap_gen_success").size)
+        assertEquals("generation:task-1:terminal", tracker.named("face_swap_gen_success").first().onceKey)
+        assertEquals(true, tracker.named("face_swap_gen_success").first().parameters["is_success"])
+    }
+
+    @Test
+    fun `submit action is separate from request outcome and uses request identity`() {
+        val tracker = RecordingTracker()
+        val analytics = GenerationAnalytics(tracker) { "user-1" }
+        val context = GenerationAnalyticsContext("template-1", "", "video", "video", "fast", 9, vip = true)
+        analytics.submit(context, "request-2")
+        val event = tracker.single("face_swap_gen_submit")
+        assertEquals("request-2", event.parameters["gen_id"])
+        assertEquals("video_vip", event.parameters["card_type"])
+        assertEquals("video_home_feed", event.parameters["source"])
+        assertFalse(event.parameters.containsKey("consume_coin"))
+    }
+
+    @Test
+    fun `terminal failure is controlled and correlates actual task cost`() {
+        val tracker = RecordingTracker()
+        val analytics = GenerationAnalytics(tracker) { "user-1" }
+        analytics.terminalResult(GenerationAnalyticsContext("template-1", "", "video", "home", "fast", 99), "request-3", task("failed"))
+        val event = tracker.single("face_swap_gen_fail")
+        assertEquals("request-3", event.parameters["gen_id"])
+        assertEquals(9L, event.parameters["cost_coin"])
+        assertEquals("generation_failed", event.parameters["error_code"])
     }
 
     private fun task(status: String) = VisualGenerationTask(

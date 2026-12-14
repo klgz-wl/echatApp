@@ -135,11 +135,11 @@ internal fun SubscriptionScreen(
                                     else Modifier.background(if (chosen) Color(0xFF181838) else Color(0x991F1E2B)))
                                 .border(if (chosen) 2.dp else 1.dp, if (chosen) SubscriptionCyan else Color(0x803B494B), RoundedCornerShape(16.dp))
                                 .selectable(selected = chosen, enabled = !loading && error == null && planSelectionEnabled, role = Role.RadioButton, onClick = {
+                                    onPlanSelected(plan.id)
                                     if (selected?.id != plan.id) {
                                         selectedId = plan.id
                                         showPurchaseFeedback = false
                                         feedbackProductId = plan.id
-                                        onPlanSelected(plan.id)
                                     }
                                 })
                                 .padding(horizontal = 8.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally,

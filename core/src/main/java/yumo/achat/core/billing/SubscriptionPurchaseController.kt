@@ -269,7 +269,8 @@ class SubscriptionPurchaseController @Inject constructor(
                     publish(session, SubscriptionPurchaseStage.Error, previous.productId,
                         if (decision == SubscriptionRetryDecision.SamePlanOnly) "subscription_retry_same_plan" else "subscription_verification_pending",
                         canRetrySamePlan = decision == SubscriptionRetryDecision.SamePlanOnly)
-                    if (decision == SubscriptionRetryDecision.SamePlanOnly) { lease?.close(); lease = null }
+                    if (decision == SubscriptionRetryDecision.SamePlanOnly) {
+                spreadsheetResult(previous, "pending"); lease?.close(); lease = null }
                     return@withLock
                 }
             }
@@ -338,11 +339,13 @@ class SubscriptionPurchaseController @Inject constructor(
                 withContext(NonCancellable) { manager.waitForPurchaseResult(request) }
             } finally { activePlayRequest = null }
             if (result.isInterruptedSubscriptionCheckout()) {
+                spreadsheetResult(order, "pending")
                 android.util.Log.i("SubscriptionCheckout", "checkout_result_unknown reconciling=true")
                 // A timeout/return is never proof of cancellation. Keep the exact order and token mapping.
                 scope.launch {
                     val late = request.await()
                     if (late.responseCode == BillingResponseCode.CANCELLED) lock.withLock {
+                        spreadsheetResult(order, "cancel")
                         if (read(order.owner)?.requestId == order.requestId) {
                             clearCancelledOrder(order)
                             if (sessions.current?.epoch == session.epoch) {
@@ -362,6 +365,7 @@ class SubscriptionPurchaseController @Inject constructor(
             // Finish Play obligations using the frozen owner even if the current account changed.
             if (result.isSuccess) result.data?.let { processPurchased(order, it) }
             if (result.responseCode == BillingResponseCode.CANCELLED) {
+                spreadsheetResult(order, "cancel")
                 finishCancelledSubscription(
                     clearPending = { clearCancelledOrder(order) },
                     release = { lease?.close(); lease = null },
@@ -372,6 +376,7 @@ class SubscriptionPurchaseController @Inject constructor(
                 )
                 return@withLock
             }
+            spreadsheetResult(order, spreadsheetBillingResult(result.responseCode, result.data?.purchaseState == PurchaseState.PENDING))
             requireOwner(session)
             when {
                 result.data?.purchaseState == PurchaseState.PENDING -> publish(session, SubscriptionPurchaseStage.Pending, productId)
@@ -490,6 +495,13 @@ class SubscriptionPurchaseController @Inject constructor(
             purchase.isAcknowledged || manager.acknowledgePurchase(purchase.purchaseToken).isSuccess
         })
 
+    private fun spreadsheetResult(order: SubscriptionOrder, result: String, error: String? = null) {
+        val values = paymentProperties(result, "google_play", "subscription", order.trigger ?: "subscription",
+            order.productId, order.orderId, "backend_fulfillment", amount = order.priceMicros?.let { it / 1_000_000.0 }, currency = order.currency) +
+            buildMap<String, Any> { val controlled = error ?: if (result == "fail") "store_rejected" else null; if (controlled != null) { put("error_code", controlled); put("error_msg", controlled) } }
+        tracker.spreadsheetPaymentResult(true, result, values, order.owner, order.orderId ?: order.requestId)
+    }
+
     private suspend fun reconcileHistorical(session: Session, order: SubscriptionOrder) {
         requireOwner(session)
         val orderId = order.orderId ?: return
@@ -503,7 +515,8 @@ class SubscriptionPurchaseController @Inject constructor(
         } ?: return // Backend success alone cannot attribute an untracked Play purchase.
         val acknowledged = processPurchased(order, purchase)
         requireOwner(session)
-        if (!payments.status(orderId, session).successful) error("subscription_recovery_pending")
+        if (!payments.status(orderId, session).successful) { spreadsheetResult(order, "pending"); error("subscription_recovery_pending") }
+        spreadsheetResult(order, "success")
         requireOwner(session)
         mutable.value = mutable.value.copy(fulfilledOrderId = orderId, ownerUserId = session.userId)
         if (!acknowledged) error("subscription_ack_pending")
@@ -532,6 +545,7 @@ class SubscriptionPurchaseController @Inject constructor(
                 else payments.status(order.orderId!!, session)
             if (status.successful) {
                 check(purchase != null && purchase.purchaseState == PurchaseState.PURCHASED)
+                spreadsheetResult(order, "success")
                 requireOwner(session)
                 if (!acknowledged && !order.fulfilled) save(order.copy(fulfilled = true))
                 withContext(Dispatchers.IO) {
@@ -550,6 +564,7 @@ class SubscriptionPurchaseController @Inject constructor(
             val decision = subscriptionRetryDecision(order.userCancelled, status.status,
                 hasStorePurchase(result.data.orEmpty(), order.sku))
             if (decision == SubscriptionRetryDecision.Replaceable) {
+                spreadsheetResult(order, if (order.userCancelled == true) "cancel" else if (status.terminalFailure) "fail" else "pending")
                 if (status.terminalFailure && read(session.userId)?.requestId == order.requestId) archive(session, order)
                 publish(session, SubscriptionPurchaseStage.Cancelled, order.productId,
                     canRetrySamePlan = true, canChangePlan = true)
@@ -557,6 +572,7 @@ class SubscriptionPurchaseController @Inject constructor(
                 return
             }
             if (decision == SubscriptionRetryDecision.SamePlanOnly) {
+                spreadsheetResult(order, "pending")
                 val checkoutActive = manager.hasActiveSubscriptionCheckout()
                 publish(session, SubscriptionPurchaseStage.Error, order.productId,
                     if (checkoutActive) "subscription_verification_pending" else "subscription_retry_same_plan",
@@ -565,14 +581,16 @@ class SubscriptionPurchaseController @Inject constructor(
                 return
             }
             if (status.terminalFailure) {
+                spreadsheetResult(order, "fail", "subscription_order_failed")
                 publish(session, SubscriptionPurchaseStage.Error, order.productId, "subscription_order_failed")
                 return
             }
             if (purchase?.purchaseState == PurchaseState.PENDING) {
-                publish(session, SubscriptionPurchaseStage.Pending, order.productId); return
+                spreadsheetResult(order, "pending"); publish(session, SubscriptionPurchaseStage.Pending, order.productId); return
             }
             delay(1500)
         }
+        spreadsheetResult(order, "pending")
         publish(session, SubscriptionPurchaseStage.Error, order.productId, "subscription_verification_pending")
     }
 }

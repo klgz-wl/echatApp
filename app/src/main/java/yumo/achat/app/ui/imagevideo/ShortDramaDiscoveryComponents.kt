@@ -130,7 +130,7 @@ internal fun HistoryCard(entry:DramaHistoryEntry,modifier:Modifier,onClick:()->U
 }
 
 @Composable
-internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGateway,onOpen:(String,String?)->Unit,onSubscription:()->Unit,isVip:Boolean?, exposureGate:DramaExposureGate = remember { DramaExposureGate() }) {
+internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGateway,onOpen:(String,String?)->Unit,onSubscription:()->Unit,isVip:Boolean?, exposureGate:DramaExposureGate = remember { DramaExposureGate() }, onReady: () -> Unit = {}) {
     val analytics = LocalDramaAnalytics.current
     val scope=rememberCoroutineScope()
     val posters=remember(gateway,details){DramaBannerLoader(scope,details::shortDramaDetail)}
@@ -158,7 +158,7 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
     }
     if(loading){Box(Modifier.fillMaxWidth().height(457.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(color=DiscoveryCyan)};return}
     if(failed){TextButton(onClick={revision++}){Text(stringResource(R.string.drama_banner_retry),color=DiscoveryCyan)};return}
-    if(ads.isEmpty())return
+    if(ads.isEmpty()){LaunchedEffect(gateway,revision){withFrameNanos { };onReady()};return}
     LaunchedEffect(posters,ads){posters.load(ads.map {it.dramaId})}
     val looping=ads.size>1
     val initialPage=if(looping) (Int.MAX_VALUE/2/ads.size)*ads.size else 0
@@ -169,6 +169,7 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
     val posterWidth=with(density){(configuration.screenWidthDp.dp-80.dp).roundToPx()}.coerceAtLeast(1)
     val posterHeight=with(density){220.dp.roundToPx()}
     val imageReadiness=remember(posters){mutableStateMapOf<Int,Boolean>()}
+    LaunchedEffect(imageReadiness[pager.settledPage]) { if(imageReadiness[pager.settledPage]==true) {withFrameNanos { };onReady()} }
     val dragged by pager.interactionSource.collectIsDraggedAsState()
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var resumed by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
