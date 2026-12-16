@@ -70,10 +70,43 @@ class AchatSessionStore(
         repaired[InstallationPreferences.SESSION]?.let { decodeSession(Json.parseToJsonElement(it).jsonObject) }
     }
 
+    /** Called before authentication; existing legacy installations are never reclassified as new. */
+    fun prepareActivationEligibility(newInstallation: Boolean, version: String): Boolean = blocking {
+        installation.rememberActivationEligibility(newInstallation,version)
+        val saved=installation.edit { prefs ->
+            val existing=prefs[InstallationPreferences.ACTIVATION_ELIGIBILITY]?.let {Json.parseToJsonElement(it).jsonObject}
+            if(existing==null || (existing["eligible"]?.jsonPrimitive?.booleanOrNull==true && prefs[InstallationPreferences.ACTIVATION_FACT]==null)) {
+                prefs[InstallationPreferences.ACTIVATION_ELIGIBILITY]=buildJsonObject {
+                    put("eligible",existing?.get("eligible")?.jsonPrimitive?.booleanOrNull ?: newInstallation)
+                    put("version",version)
+                }.toString()
+            }
+        }
+        saved[InstallationPreferences.ACTIVATION_ELIGIBILITY]?.let {Json.parseToJsonElement(it).jsonObject["eligible"]?.jsonPrimitive?.booleanOrNull}==true
+    }
+    fun activationFact(): InstallationActivationFact? = blocking {
+        val value=installation.read()[InstallationPreferences.ACTIVATION_FACT]?.let {Json.parseToJsonElement(it).jsonObject} ?: return@blocking null
+        InstallationActivationFact(value.getValue("id").jsonPrimitive.content,value.getValue("owner").jsonPrimitive.content,
+            value.getValue("method").jsonPrimitive.content,value.getValue("time").jsonPrimitive.long,
+            value.getValue("event_id").jsonPrimitive.content,value.getValue("device_id").jsonPrimitive.content,value.getValue("version").jsonPrimitive.content)
+    }
+
     /** This is the live auth response boundary; refresh/migration saves never create receipts. */
     override fun saveAuthenticatedSession(session: AuthSession) { blocking {
         installation.edit { prefs ->
             save(prefs, session)
+            val eligible=prefs[InstallationPreferences.ACTIVATION_ELIGIBILITY]?.let {Json.parseToJsonElement(it).jsonObject}
+                ?: installation.activationEligibilityHint()?.let { hint -> buildJsonObject { put("eligible",hint.first);put("version",hint.second) } }
+            if(eligible!=null && prefs[InstallationPreferences.ACTIVATION_ELIGIBILITY]==null) prefs[InstallationPreferences.ACTIVATION_ELIGIBILITY]=eligible.toString()
+            if(eligible?.get("eligible")?.jsonPrimitive?.booleanOrNull==true && prefs[InstallationPreferences.ACTIVATION_FACT]==null) {
+                val originalDevice=prefs[InstallationPreferences.DEVICE]
+                if(originalDevice!=null) prefs[InstallationPreferences.ACTIVATION_FACT]=buildJsonObject {
+                    put("id",UUID.randomUUID().toString());put("owner",session.userId)
+                    put("method",if(session.isAnonymous)"anonymous" else "account_pwd");put("time",System.currentTimeMillis())
+                    put("event_id",UUID.randomUUID().toString());put("device_id",originalDevice)
+                    put("version",eligible.getValue("version").jsonPrimitive.content)
+                }.toString()
+            }
             if (session.isNewUser == true) {
                 val receipts = prefs[InstallationPreferences.REGISTRATION_RECEIPTS]
                     ?.let { Json.parseToJsonElement(it).jsonObject }.orEmpty()
@@ -206,3 +239,7 @@ class AchatSessionStore(
 data class RegistrationReceipt(val userId: String, val method: String, val source: String, val eventTime: Long) {
     val onceKey: String get() = "auth_register:$userId"
 }
+
+/** Token-free first authentication fact saved atomically with its original session. */
+data class InstallationActivationFact(val id:String,val owner:String,val method:String,val time:Long,
+    val eventId:String,val deviceId:String,val appVersion:String)

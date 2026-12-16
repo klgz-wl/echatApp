@@ -166,6 +166,9 @@ internal object AchatAnalyticsRuntime {
             thinkingDataAttributionSink = thinkingDataAttributionSink,
             backendAttributionSink = backendAttributionSink,
             purchaseSuccessEnabled = AppConfigRuntime.get(context)::enabled,
+            invalidateUserFact = { owner, membership ->
+                if (membership) productIdentity.invalidateVip(owner) else productIdentity.invalidateWallet(owner)
+            },
             deferInitializationFor = { it is AppsFlyerAnalytics },
         )
         val preferences = eventPreferences
@@ -200,6 +203,7 @@ internal class AppAnalyticsHub(
     private val purchaseSuccessEnabled: () -> Boolean = { false },
     private val deferInitializationFor: (AnalyticsSink) -> Boolean = { false },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val invalidateUserFact: (String, Boolean) -> Unit = { _, _ -> },
 ) : EventTracker {
     internal lateinit var foregroundAnalytics: ForegroundAnalytics
     private val initialized = AtomicBoolean(false)
@@ -266,8 +270,9 @@ internal class AppAnalyticsHub(
                         "user_id" to if(event.name == "app_active" && event.parameters["login_type"] == "anonymous") "" else event.userId.orEmpty(),
                     ),
                 ).let { businessRevenueParameters(event.name, it) }
-                var allAccepted = true
-                sinks.filter { event.scope == AnalyticsScope.ALL || it.platform in setOf(AnalyticsPlatform.THINKING_DATA, AnalyticsPlatform.BACKEND) }.forEach { sink ->
+                val targets = sinks.filter { event.scope == AnalyticsScope.ALL || it.platform in setOf(AnalyticsPlatform.THINKING_DATA, AnalyticsPlatform.BACKEND) }
+                var allAccepted = event.name != "activation" || targets.isNotEmpty()
+                targets.forEach { sink ->
                     synchronized(sinkLocks.getValue(sink)) {
                         val result = runCatching {
                             sink.identify(if(event.name == "app_active" && event.parameters["login_type"] == "anonymous") null else event.userId)
@@ -298,7 +303,10 @@ internal class AppAnalyticsHub(
 
     fun foreground(value: Boolean) {
         initialize()
-        if (value) sinks.filterIsInstance<BackendHttpAnalyticsSink>().forEach { it.retryPending() }
+        if (value) {
+            queue.retryActivationConfirmation()
+            sinks.filterIsInstance<BackendHttpAnalyticsSink>().forEach { it.retryPending() }
+        }
         if (::foregroundAnalytics.isInitialized) foregroundAnalytics.foreground(value)
     }
 
@@ -317,6 +325,11 @@ internal class AppAnalyticsHub(
     private fun enqueue(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?, scope: AnalyticsScope) {
         if (!yumo.achat.core.analytics.SpreadsheetEventCatalog.accepts(name)) return
         val frozenUser = userId ?: activeUserId
+        if (frozenUser != null) runCatching {
+            if (name in setOf("live_gift_send_success", "live_private_room_enter", "face_swap_gen_submit", "short_ep_unlock_success") ||
+                (name == "coin_pay_result" && parameters["pay_result"] == "success")) invalidateUserFact(frozenUser, false)
+            if (name == "subscribe_pay_result" && parameters["pay_result"] == "success") invalidateUserFact(frozenUser, true)
+        }
         val frozenParameters = try {
             commonParameters() - "af_revenue"
         } catch (_: Exception) {
@@ -324,7 +337,7 @@ internal class AppAnalyticsHub(
             return
         }
         initialize()
-        val safeCommon = if(frozenUser != activeUserId) frozenParameters - setOf("login_type","attribution_status","is_ad_traffic","is_ad_attribution","attribution_id","side_type") else frozenParameters
+        val safeCommon = if(frozenUser != activeUserId) frozenParameters - setOf("login_type","attribution_status","is_ad_traffic","is_ad_attribution","attribution_id","side_type","is_vip","user_coin") else frozenParameters
         val authenticationEvent=name in setOf("app_launch","app_active","app_login","app_register","login_start","login_account_submit","login_account_verify","login_anonymous_start","login_anonymous_success","login_fail","login_cancel","login_switch")
         val values = (safeCommon + parameters - "card_expose_duration" - "af_revenue" - "report_type" - "debit_confirmed").let {
             if(authenticationEvent) it - setOf("attribution_status","is_ad_traffic","is_ad_attribution","attribution_id","side_type") else it

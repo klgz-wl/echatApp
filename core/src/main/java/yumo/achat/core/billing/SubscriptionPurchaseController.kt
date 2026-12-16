@@ -491,8 +491,8 @@ class SubscriptionPurchaseController @Inject constructor(
             purchase.isAcknowledged || manager.acknowledgePurchase(purchase.purchaseToken).isSuccess
         })
 
-    private fun paymentResult(order:SubscriptionOrder,result:String) {
-        val values=paymentProperties(result,"google_play","subscription",order.trigger?:"subscription",order.productId,order.orderId,"backend_result",amount=order.priceMicros?.toDouble()?.div(1_000_000),currency=order.currency)
+    private fun paymentResult(order:SubscriptionOrder,result:String,reason:String?=null) {
+        val values=paymentProperties(result,"google_play","subscription",order.trigger?:"subscription",order.productId,order.orderId,"backend_result",reason=reason,amount=order.priceMicros?.toDouble()?.div(1_000_000),currency=order.currency)
         tracker.spreadsheetPaymentResult(true,result,values,order.owner,order.orderId?:order.requestId)
     }
 
@@ -573,7 +573,7 @@ class SubscriptionPurchaseController @Inject constructor(
                 return
             }
             if (status.terminalFailure) {
-                paymentResult(order,"fail")
+                paymentResult(order,"fail",status.safeFailureReason ?: if(status.status == "expired") "timeout" else "payment_failed")
                 publish(session, SubscriptionPurchaseStage.Error, order.productId, "subscription_order_failed")
                 return
             }

@@ -9,7 +9,7 @@ fun spreadsheetPaymentParameters(values: Map<String, Any>, subscription: Boolean
     put("source", values["source"] ?: values["entry_source"] ?: "unknown")
     values["af_order_id"]?.let { put("order_id", it); put("pay_id", it) }
     values["af_price"]?.let { put("price", it) }; values["af_currency"]?.let { put("currency", it) }
-    values["fail_reason"]?.let { put("error_code", it); put("error_msg", "Payment could not be completed") }
+    values["fail_reason"]?.let { put("error_code", it); put("error_msg", spreadsheetPaymentErrorMessage(it.toString())) }
 }
 
 fun EventTracker.spreadsheetPaymentStart(subscription: Boolean, values: Map<String, Any>, owner: String, identity: String? = null) {
@@ -19,8 +19,25 @@ fun EventTracker.spreadsheetPaymentStart(subscription: Boolean, values: Map<Stri
 
 fun EventTracker.spreadsheetPaymentResult(subscription: Boolean, result: String, values: Map<String, Any>, owner: String, identity: String) {
     if(result !in setOf("success", "fail", "cancel", "pending")) return
-    runCatching { track(if(subscription) "subscribe_pay_result" else "coin_pay_result", spreadsheetPaymentParameters(values, subscription) +
-        mapOf("pay_id" to identity, "pay_result" to result), owner, "canonical:payment:$identity:$result") }
+    runCatching {
+        val normalized = spreadsheetPaymentParameters(values, subscription)
+        val code = if (result == "success") "" else normalized["error_code"]?.toString()?.takeIf(String::isNotBlank)
+            ?: if (result == "fail") "payment_failed" else ""
+        val message = if (result == "success" || code.isEmpty()) "" else normalized["error_msg"]?.toString()?.takeIf(String::isNotBlank)
+            ?: spreadsheetPaymentErrorMessage(code)
+        track(if(subscription) "subscribe_pay_result" else "coin_pay_result", normalized +
+            mapOf("pay_id" to identity, "pay_result" to result, "error_code" to code, "error_msg" to message),
+            owner, "canonical:payment:$identity:$result")
+    }
+}
+
+private fun spreadsheetPaymentErrorMessage(code: String): String = when (code) {
+    "card_declined" -> "Card was declined"
+    "card_expired" -> "Card has expired"
+    "card_invalid" -> "Card details are invalid"
+    "insufficient_funds" -> "Insufficient funds"
+    "timeout", "payment_expired" -> "Payment expired"
+    else -> "Payment could not be completed"
 }
 
 data class SpreadsheetEvent(val name: String, val parameters: Map<String, Any>, val key: String?)

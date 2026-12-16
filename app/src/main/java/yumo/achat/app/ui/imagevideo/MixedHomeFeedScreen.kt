@@ -175,7 +175,7 @@ internal fun ZorvHomeFeed(
                         }
                         visiblePages.forEach { page ->
                             val entry = controller.entries.getOrNull(page.index) ?: return@forEach
-                            if(entry.item.kind != "image_template" && exposed.add("${entry.item.kind}:${entry.item.resourceId}")) tracker.trackProduct("feed_card_expose",cardProperties(entry,page.index),analyticsUserId)
+                            if(entry.item.kind != "image_template" && exposed.add("${entry.item.kind}:${entry.item.resourceId}")) tracker.trackProduct("feed_card_expose",cardProperties(entry,page.index) + mapOf("card_source" to "operation"),analyticsUserId)
                             val pixels = (minOf(page.offset + layout.pageSize, layout.viewportEndOffset) -
                                 maxOf(page.offset, layout.viewportStartOffset)).coerceAtLeast(0)
                             if (feedItemVisible(entry.item.kind, pixels, layout.pageSize) ||

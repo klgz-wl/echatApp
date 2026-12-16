@@ -347,7 +347,7 @@ class PaymentEngineTest {
         var official = false; var initializeFailure: Exception? = null; var queryFailure = false
         var checkoutExpiresAt = "2099-01-01T00:00:00Z"
         var openMode = "webview"
-        var status = "pending"; var fulfillment = "pending"; var initialized = mutableListOf<String>()
+        var status = "pending"; var fulfillment = "pending"; var failureReason: String? = null; var initialized = mutableListOf<String>()
         override suspend fun initialize(orderId: String, session: Session): InitializedPayment {
             initialized += orderId; initializeFailure?.let { throw it }
             return if (official) InitializedPayment(orderId, "official", "google_play", "sdk", PaymentSdkParams("server-sku"))
@@ -356,7 +356,7 @@ class PaymentEngineTest {
         override suspend fun status(orderId: String, session: Session): PaymentOrderStatus {
             statusCalls++
             if (queryFailure) throw java.io.IOException()
-            return PaymentOrderStatus(orderId, status, fulfillment)
+            return PaymentOrderStatus(orderId, status, fulfillment, failureReason)
         }
         override suspend fun event(orderId: String, event: PaymentClientEvent, session: Session) { }
     }
@@ -930,4 +930,23 @@ class PaymentEngineTest {
         engine.buy("coins","main");assertEquals(2,f.orders)
     }
 
+    @Test fun `backend failure carries safe reason for official and third party without inventing unknown states`() = runBlocking {
+        for (official in listOf(true,false)) {
+            for(reason in listOf("card_declined",null,"raw bearer secret")) {
+                val f=Fixture();f.login();f.api.official=official
+                val engine=f.engine();engine.buy("coins","profile_coin")
+                val key=engine.state.value.record!!.key
+                if(official)assertNotNull(engine.claimOfficial(key))
+                f.api.status="failed";f.api.failureReason=reason;engine.poll(key)
+                val event=f.tracker.events.single {it.name=="coin_pay_result" && it.values["pay_result"]=="fail"}
+                assertEquals(if(reason=="card_declined")"card_declined" else "payment_failed",event.values["error_code"])
+                assertEquals(if(reason=="card_declined")"Card was declined" else "Payment could not be completed",event.values["error_msg"])
+                assertEquals(f.sessions.current!!.userId,event.user)
+                assertEquals(engine.state.value.record!!.orderId,event.values["pay_id"])
+                assertFalse(event.values.values.contains("raw bearer secret"))
+                engine.poll(key)
+                assertEquals(1,f.tracker.events.count {it.name=="coin_pay_result" && it.values["pay_result"]=="fail"})
+            }
+        }
+    }
 }

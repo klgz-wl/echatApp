@@ -831,7 +831,7 @@ private fun ImageToVideoHomeScreen(
         }
     }
     var settingsReturnNavigation by rememberSaveable { mutableIntStateOf(0) }
-    var backendState by remember { mutableStateOf(AchatBackendUiState()) }
+    var backendState by remember(startupSession.userId, startupSession.epoch) { mutableStateOf(AchatBackendUiState()) }
     var startupReloadSerial by remember { mutableIntStateOf(0) }
     var videoTemplateRequestSerial by remember { mutableStateOf(0L) }
     var imageTemplateRequestSerial by remember { mutableStateOf(0L) }
@@ -909,17 +909,31 @@ private fun ImageToVideoHomeScreen(
         )
     }
 
+    fun walletFactRevision() = runCatching { yumo.achat.app.analytics.SpreadsheetIdentity.get(localContext).walletRevision(startupSession.userId,startupSession.epoch) }.getOrNull()
+    fun vipFactRevision() = runCatching { yumo.achat.app.analytics.SpreadsheetIdentity.get(localContext).vipRevision(startupSession.userId,startupSession.epoch) }.getOrNull()
+    fun publishAnalyticsWallet(value: Long?, revision:Long?=null) {
+        if(value!=null && revision==null)return
+        runCatching { yumo.achat.app.analytics.SpreadsheetIdentity.get(localContext).updateWallet(startupSession.userId, startupSession.epoch, value, revision) }
+    }
+    fun publishAnalyticsVip(value: Boolean?, revision:Long?=null) {
+        if(value!=null && revision==null)return
+        runCatching { yumo.achat.app.analytics.SpreadsheetIdentity.get(localContext).updateVip(startupSession.userId, startupSession.epoch, value, revision) }
+    }
+
     suspend fun ownsTaskSession(): Boolean = repository.savedSession()?.let {
         it.userId == startupSession.userId && it.epoch == startupSession.epoch
     } == true
 
     suspend fun refreshVipMembership(): Boolean? {
         val serial = ++vipRequestSerial
+        publishAnalyticsVip(null)
+        val vipFactsRevision=vipFactRevision()
         if (repository.savedSession()?.epoch != startupSession.epoch) return null
         try {
             val membership = repository.vipInfo().isVip
             if (repository.savedSession()?.epoch != startupSession.epoch || serial != vipRequestSerial) return null
             backendState = backendState.copy(isVip = membership)
+            publishAnalyticsVip(membership,vipFactsRevision)
             return membership
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
@@ -952,9 +966,13 @@ private fun ImageToVideoHomeScreen(
             if (ownsSession()) applyProfile(profile)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { refreshComplete = false }
+        val currencyFactsRevision=walletFactRevision()
         try {
             val currency = repository.userCurrencySnapshot()
-            if (ownsSession() && shouldApplyCurrencySnapshot(currencyRevisionAtStart,diamondBalanceRefreshSerial)) backendState = backendState.copy(diamondBalance = currency.diamondBalance, diamondBalanceKnown = true)
+            if (ownsSession() && shouldApplyCurrencySnapshot(currencyRevisionAtStart,diamondBalanceRefreshSerial)) {
+                backendState = backendState.copy(diamondBalance = currency.diamondBalance, diamondBalanceKnown = true)
+                publishAnalyticsWallet(currency.diamondBalance.toLong(),currencyFactsRevision)
+            }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { refreshComplete = false }
         if (ownsSession()) {
@@ -1143,6 +1161,8 @@ private fun ImageToVideoHomeScreen(
     }
 
     fun refreshDiamondBalance() {
+        publishAnalyticsWallet(null)
+        val currencyFactsRevision=walletFactRevision()
         diamondBalanceRefreshSerial += 1
         val requestSerial = diamondBalanceRefreshSerial
         screenScope.launch {
@@ -1156,6 +1176,7 @@ private fun ImageToVideoHomeScreen(
                     )
                     backendState = updated.backendState
                     topUpState = updated.topUpState
+                    publishAnalyticsWallet(currency.diamondBalance.toLong(),currencyFactsRevision)
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -1170,6 +1191,8 @@ private fun ImageToVideoHomeScreen(
     }
 
     suspend fun refreshRechargeBalance(): Boolean {
+        publishAnalyticsWallet(null)
+        val currencyFactsRevision=walletFactRevision()
         diamondBalanceRefreshSerial += 1
         val requestSerial = diamondBalanceRefreshSerial
         val diamondBalance = loadRechargeBalanceWithRetry(
@@ -1185,6 +1208,7 @@ private fun ImageToVideoHomeScreen(
         )
         backendState = updated.backendState
         topUpState = updated.topUpState
+        publishAnalyticsWallet(diamondBalance.toLong(),currencyFactsRevision)
         return true
     }
 
@@ -1642,6 +1666,7 @@ private fun ImageToVideoHomeScreen(
 
     LaunchedEffect(context, startupReloadSerial, homeGateRevision) {
         withFrameNanos { }
+        val currencyFactsRevision=walletFactRevision()
         val currencyRevisionAtStart=diamondBalanceRefreshSerial
         val profileRevisionAtStart = profileRevision
         val videoRequestSerialAtStart = videoTemplateRequestSerial
@@ -1672,6 +1697,7 @@ private fun ImageToVideoHomeScreen(
             if(!ownsTaskSession())return@LaunchedEffect
             val applyStartupVideo = videoRequestSerialAtStart == videoTemplateRequestSerial
             val applyStartupImage = imageRequestSerialAtStart == imageTemplateRequestSerial
+            if(shouldApplyCurrencySnapshot(currencyRevisionAtStart,diamondBalanceRefreshSerial)) publishAnalyticsWallet(homeData.currency?.diamondBalance?.toLong(),currencyFactsRevision)
             backendState = backendState.withLoadedProfile(
                 profile = homeData.profile,
                 fallbackId = homeData.session.userId,
@@ -2676,7 +2702,7 @@ internal fun TemplateFeedPager(
     val exposed = remember { mutableSetOf<String>() }
     var viewed by remember { mutableStateOf(false) }
     fun cardEvent(name: String, template: VisualTemplate, index: Int) {
-        if(videoAnalytics) tracker.trackProduct(name, mapOf("card_id" to template.id, "card_type" to if(template.vip) "video_vip" else "video_normal", "card_index" to index + 1, "source" to "video_home_feed", "page_name" to "video_home", "page_variant" to "feed"), analyticsUserId)
+        if(videoAnalytics) tracker.trackProduct(name, mapOf("card_id" to template.id, "card_type" to if(template.vip) "video_vip" else "video_normal", "card_index" to index + 1, "source" to "video_home_feed", "page_name" to "video_home", "page_variant" to "feed") + (if(name == "video_card_expose") mapOf("card_source" to "operation") else emptyMap()), analyticsUserId)
     }
     val pagerPageCount = templatePagerPageCount(templates.size)
     val initialPage = templatePagerInitialPage(templates.size, currentTemplate)
@@ -5492,14 +5518,22 @@ private fun UploadPhotoScreen(
                             return@launch
                         }
                         val submittedAtMillis = System.currentTimeMillis()
-                        val task = repository.createVisualGenerationTask(
-                            modality = template.modality,
-                            templateId = template.templateId,
-                            quality = template.quality,
-                            resourceId = resourceId,
-                            idempotencyKey = submissionKey.idempotencyKey,
-                            catalogContext = template.catalogContext,
-                        )
+                        val task = try {
+                            repository.createVisualGenerationTask(
+                                modality = template.modality,
+                                templateId = template.templateId,
+                                quality = template.quality,
+                                resourceId = resourceId,
+                                idempotencyKey = submissionKey.idempotencyKey,
+                                catalogContext = template.catalogContext,
+                            )
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            generationAnalytics.vipRejected(template.analyticsContext(), error, analyticsUserId)
+                            generationAnalytics.creationRejected(template.analyticsContext(), submissionKey.idempotencyKey, error, analyticsUserId)
+                            throw error
+                        }
 
                         generationAnalytics.submit(template.analyticsContext(), submissionKey.idempotencyKey, task, analyticsUserId)
                         currentTask = task

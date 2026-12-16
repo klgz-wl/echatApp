@@ -4,6 +4,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
@@ -447,5 +448,33 @@ class AppAnalyticsHubTest {
         private var values = emptyList<String>()
         override fun read(): List<String> = values
         override fun write(values: List<String>) { this.values = values }
+    }
+    @Test fun `activation with no product route is not durably confirmed`() {
+        var disk=emptyList<String>()
+        val store=object:EventDedupeStore {
+            override fun read()=disk
+            override fun write(values:List<String>){disk=values}
+        }
+        val hub=AppAnalyticsHub(BusinessEventQueue(8,dedupeStore=store),emptyList(),scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined))
+        hub.trackProduct("activation",mapOf("activation_id" to "install","event_id" to "stable","event_time" to 1234L),"owner","activation:install")
+        assertTrue(disk.isEmpty())
+    }
+    @Test fun `live common facts preserve explicit action wallet and never cross account owner`() {
+        val captured=mutableListOf<Map<String,Any>>()
+        val sink=object:AnalyticsSink {
+            override val platform=yumo.achat.core.analytics.AnalyticsPlatform.THINKING_DATA
+            override fun initialize()=Unit
+            override fun identify(userId:String?)=Unit
+            override fun event(name:String,parameters:Map<String,Any>){captured+=parameters}
+        }
+        val hub=AppAnalyticsHub(BusinessEventQueue(8),listOf(sink),commonParameters={mapOf("is_vip" to false,"user_coin" to 100L,"region" to "US")},scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined))
+        hub.identify("owner")
+        hub.trackProduct("live_home_view",userId="owner")
+        hub.trackProduct("live_public_gift_click",mapOf("user_coin" to 0L),"owner")
+        hub.trackProduct("live_home_view",userId="other")
+        assertEquals(0L,captured[0]["is_vip"]);assertEquals(100L,captured[0]["user_coin"])
+        assertEquals(0L,captured[1]["user_coin"])
+        assertFalse(captured[2].containsKey("is_vip"));assertFalse(captured[2].containsKey("user_coin"))
+        assertEquals("US",captured[2]["region"])
     }
 }

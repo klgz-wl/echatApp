@@ -28,10 +28,8 @@ internal class LoginTelemetry(context:Context) {
             event(if(session.isAnonymous)"login_anonymous_success" else "login_account_verify",method,if(session.isAnonymous)emptyMap() else mapOf("login_result" to "success"),session.userId,"auth_verify:${session.epoch}")
             event("app_login",method,mapOf("login_method" to method,"login_result" to "success","source" to "login"),session.userId,"auth_login:${session.epoch}")
         }
-        if(runCatching { identity.needsActivation() }.getOrDefault(false)) {
-            val id=identity.activationId()
-            // Stable durable queue key retries delivery on every authenticated entry; no early ack.
-            if(id!=null && AnalyticsConsent.granted(app))event("activation",method,mapOf("activation_id" to id),session.userId,"activation:$id")
+        if(AnalyticsConsent.granted(app)) identity.activationReceipt(session)?.let { fact ->
+            event("activation",fact.method,fact.parameters(),fact.owner,"activation:${fact.id}")
         }
     }
     fun entered(session:AuthSession,isB:Boolean?) {

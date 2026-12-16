@@ -81,7 +81,8 @@ internal class RegionGateViewModel(application: Application) : AndroidViewModel(
         mutableState.value = RegionGateState(busy = true)
         viewModelScope.launch {
             try {
-                access.check()
+                val country = access.check()
+                runCatching { yumo.achat.app.analytics.SpreadsheetIdentity.get(appContext).updateRegion(country) }
                 mutableState.value = RegionGateState(allowed = true)
             } catch (cancelled: CancellationException) {
                 throw cancelled

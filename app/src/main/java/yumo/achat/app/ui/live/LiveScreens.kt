@@ -75,7 +75,7 @@ internal fun LiveCatalogScreen(items:List<LivePersonaUi>,loading:Boolean,error:S
   if(!active||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||!coordinates.isAttached)return
   val clipped=coordinates.boundsInWindow()
   if(exposure.claim(id,clipped.width.toDouble()*clipped.height,coordinates.size.width.toDouble()*coordinates.size.height))
-   analytics.event("live_card_expose",mapOf("card_id" to id,"card_index" to index))
+   analytics.event("live_card_expose",mapOf("card_id" to id,"card_index" to index,"card_source" to "operation"))
   if(clipped.width>0&&clipped.height>0)lastCardIndex=index
  }
  LaunchedEffect(active){if(!active)exposure.endVisit()}

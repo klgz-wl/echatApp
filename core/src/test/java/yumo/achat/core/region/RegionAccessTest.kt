@@ -32,7 +32,7 @@ class RegionAccessTest {
             gate { country }.check()
         }.exceptionOrNull() is RegionUnavailableException)
     }
-    @Test fun `关闭限制不读取任何来源`() = runBlocking {
+    @Test fun `关闭限制不读取任何来源`(): Unit = runBlocking {
         RegionAccess(RegionAccessConfiguration(false, blocked, 5, 0), LocalRegionSource { error("不得读本地") },
             IpRegionSource { error("不得联网") }, RegionNetworkSource { error("不得检查网络") }).check()
     }
@@ -94,7 +94,7 @@ class RegionAccessTest {
         }
     }
 
-    @Test fun `HTTP错误仅暴露状态编号成功响应正常放行`() = runBlocking {
+    @Test fun `HTTP错误仅暴露状态编号成功响应正常放行`(): Unit = runBlocking {
         fun response(status: Int, body: String) = Response.Builder()
             .request(Request.Builder().url("https://example.test/").build())
             .protocol(Protocol.HTTP_1_1).code(status).message("服务原文")
@@ -195,4 +195,8 @@ class RegionAccessTest {
         assertEquals(3, networkChecks)
     }
 
+    @Test fun `successful lookup exposes verified country while disabled lookup remains unknown`() = runBlocking {
+        assertEquals("US",gate {"us"}.check())
+        assertNull(RegionAccess(RegionAccessConfiguration(false,blocked,0,0),LocalRegionSource{error("no local")},IpRegionSource{error("no IP")},RegionNetworkSource{error("no network")}).check())
+    }
 }

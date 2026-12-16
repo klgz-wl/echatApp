@@ -42,4 +42,27 @@ class SpreadsheetSessionContextTest {
         assertFalse(state.parameters().containsKey("side_type"))
         assertFalse(state.parameters().containsKey("attribution_id"))
     }
+    @Test fun liveFactsKeepFalseAndZeroButNeverCrossAccountOrSessionEpoch() {
+        val state=SpreadsheetSessionContext("old");val first=session("user",false)
+        state.updateSession(first);state.updateVip("user",first.epoch,false);state.updateWallet("user",first.epoch,0)
+        assertEquals(false,state.parameters()["is_vip"]);assertEquals(0L,state.parameters()["user_coin"])
+        val next=first.copy(epoch="new-session");state.updateSession(next)
+        assertFalse(state.parameters().containsKey("is_vip"));assertFalse(state.parameters().containsKey("user_coin"))
+        state.updateWallet("user",first.epoch,999);assertFalse(state.parameters().containsKey("user_coin"))
+        state.updateVip("user",next.epoch,true);state.updateWallet("user",next.epoch,50)
+        state.invalidateWallet("other");assertEquals(50L,state.parameters()["user_coin"])
+        state.invalidateWallet("user");assertFalse(state.parameters().containsKey("user_coin"))
+        state.invalidateVip("user");assertFalse(state.parameters().containsKey("is_vip"))
+        state.updateSession(null);assertFalse(state.parameters().containsKey("user_coin"))
+    }
+    @Test fun inFlightResponsesCannotResurrectFactsInvalidatedByFinancialEvents() {
+        val state=SpreadsheetSessionContext("old");val user=session("owner",false);state.updateSession(user)
+        val oldWallet=state.walletRevision(user.userId,user.epoch);val oldVip=state.vipRevision(user.userId,user.epoch)
+        state.invalidateWallet(user.userId);state.invalidateVip(user.userId)
+        state.updateWallet(user.userId,user.epoch,100,oldWallet);state.updateVip(user.userId,user.epoch,false,oldVip)
+        assertFalse(state.parameters().containsKey("user_coin"));assertFalse(state.parameters().containsKey("is_vip"))
+        state.updateWallet(user.userId,user.epoch,0,state.walletRevision(user.userId,user.epoch))
+        state.updateVip(user.userId,user.epoch,true,state.vipRevision(user.userId,user.epoch))
+        assertEquals(0L,state.parameters()["user_coin"]);assertEquals(true,state.parameters()["is_vip"])
+    }
 }

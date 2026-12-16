@@ -53,4 +53,40 @@ class SpreadsheetEventsTest {
         val recharge=projectSpreadsheetEvents("coin_pay_result",mapOf("pay_id" to "original","coin_amount" to 180L,"pay_result" to "success"))
         assertEquals(180L,recharge.single{it.name=="app_coin_recharge"}.parameters["coin_gain"])
     }
+    @Test fun resultErrorsAreCompleteForSubscriptionAndCoinsWithoutChangingIdentityOrStatus() {
+        for (subscription in listOf(true,false)) {
+            val tracker=RecordingTracker()
+            tracker.spreadsheetPaymentResult(subscription,"fail",mapOf("fail_reason" to "card_declined","price" to 3.5,"currency" to "EUR","source" to "profile_coin","pay_channel" to "third_party"),"original","order")
+            val event=tracker.events.single()
+            assertEquals(if(subscription)"subscribe_pay_result" else "coin_pay_result",event.name)
+            assertEquals("card_declined",event.values["error_code"])
+            assertEquals("Card was declined",event.values["error_msg"])
+            assertEquals("fail",event.values["pay_result"])
+            assertEquals("order",event.values["pay_id"])
+            assertEquals("original",event.user)
+            assertEquals(3.5,event.values["price"])
+            assertEquals("EUR",event.values["currency"])
+            assertEquals("canonical:payment:order:fail",event.once)
+        }
+    }
+    @Test fun resultWithoutSpecificReasonUsesGenericFailureOnlyForConfirmedFail() {
+        for (result in listOf("fail","cancel","pending","success")) {
+            val tracker=RecordingTracker()
+            tracker.spreadsheetPaymentResult(false,result,emptyMap(),"owner","order")
+            val values=tracker.events.single().values
+            assertEquals(result,values["pay_result"])
+            assertEquals(if(result=="fail")"payment_failed" else "",values["error_code"])
+            assertEquals(if(result=="fail")"Payment could not be completed" else "",values["error_msg"])
+            assertFalse(values.containsKey("coin_amount"))
+            assertFalse(values.containsKey("price"))
+        }
+    }
+    @Test fun successClearsStaleFailureAndAppendedStatesStillDeduplicate() {
+        val tracker=RecordingTracker()
+        val previous=mapOf<String,Any>("fail_reason" to "card_expired","error_code" to "old","error_msg" to "old")
+        for(result in listOf("pending","fail","success","success"))tracker.spreadsheetPaymentResult(true,result,previous,"owner","order")
+        assertEquals(listOf("pending","fail","success"),tracker.events.map {it.values["pay_result"]})
+        val values=tracker.events.last().values
+        assertEquals("",values["error_code"]);assertEquals("",values["error_msg"])
+    }
 }

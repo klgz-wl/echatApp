@@ -129,6 +129,7 @@ class GenerationRequestRepository @Inject constructor(private val api: VisualGen
         val video=request.template.mediaKind==yumo.achat.core.catalog.MediaKind.VIDEO
         val properties = buildMap<String, Any> {
             put("gen_id", request.key); put("card_id",request.template.id);put("source",request.source)
+            if(!video)put("character_id", "")
             task.debitSnapshot?.let { putAll(it.properties().filterKeys { key -> key != "charged_amount" }); put("cost_coin", it.chargedAmount) };put("gen_result",if(task.status=="succeeded")"success"else"fail")
             if (task.status == "failed") {put("error_code", "generation_failed");put("error_msg","generation_failed")}
             val start = yumo.achat.core.payment.paymentTime(task.startedAt ?: task.createdAt)

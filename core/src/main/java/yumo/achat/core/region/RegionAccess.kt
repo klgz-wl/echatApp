@@ -32,14 +32,15 @@ internal fun regionLookupFailure(error: Exception): RegionUnavailableException =
 class RegionAccess(private val configuration: RegionAccessConfiguration,
     private val local: LocalRegionSource, private val ip: IpRegionSource,
     private val network: RegionNetworkSource) {
-    suspend fun check() {
-        if (!configuration.enabled) return
+    suspend fun check(): String? {
+        if (!configuration.enabled) return null
         val blocked = configuration.blockedCountries.map { it.trim().uppercase(Locale.ROOT) }.toSet()
         val localHit = local.countries().firstOrNull { it.country.trim().uppercase(Locale.ROOT) in blocked }
         if (localHit != null) throw RegionRestrictedException(
             if (localHit.kind == LocalRegionKind.SIM) "R101" else "R102")
         val country = queryCountry()
         if (country in blocked) throw RegionRestrictedException("R103")
+        return country
     }
 
     /** 只重试未获得有效国家码的查询；有效但受限的 IP 由调用方立即拒绝。 */

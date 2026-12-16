@@ -52,6 +52,8 @@ class InstallationPreferences(
         publication.mutex.withLock { data.edit { transform(it) }.also(publication::publish) }
     }
     fun ownerSnapshot(): InstallationOwner? = publication.owner.get()
+    internal fun rememberActivationEligibility(eligible: Boolean, version: String) { publication.activationEligibility.compareAndSet(null, eligible to version) }
+    internal fun activationEligibilityHint(): Pair<Boolean,String>? = publication.activationEligibility.get()
 
     companion object {
         val LEDGER = stringPreferencesKey("install_attribution_ledger_v1")
@@ -59,6 +61,8 @@ class InstallationPreferences(
         val DEVICE = stringPreferencesKey("device_id")
         val SESSION = stringPreferencesKey("auth_session")
         val REGISTRATION_RECEIPTS = stringPreferencesKey("auth_registration_receipts_v1")
+        val ACTIVATION_ELIGIBILITY = stringPreferencesKey("activation_eligibility_v1")
+        val ACTIVATION_FACT = stringPreferencesKey("installation_activation_fact_v1")
         val PAYMENT_EPOCH = stringPreferencesKey("core_payment_epoch")
         val PAYMENT_USER = stringPreferencesKey("core_payment_user")
         val PAYMENT_REVISION = longPreferencesKey("core_payment_revision")
@@ -112,6 +116,7 @@ internal class OwnerPublication(
     private val data: DataStore<Preferences>,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
+    val activationEligibility = AtomicReference<Pair<Boolean,String>?>(null)
     val mutex = Mutex()
     val owner = AtomicReference<InstallationOwner?>()
     val observation = scope.launch {

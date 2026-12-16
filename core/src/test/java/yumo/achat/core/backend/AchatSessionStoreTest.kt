@@ -182,4 +182,40 @@ class AchatSessionStoreTest {
         assertThrows(IllegalStateException::class.java) { store.saveSession(AuthSession("u", "t", "r", "s", true)) }
         assertNull(store.readSession())
     }
+    @Test fun `first installation activation identity commits with auth and survives app receipt loss and account switch`() {
+        val data=MemoryPreferences();val store=AchatSessionStore(InstallationPreferences(data)){"device"}
+        assertTrue(store.prepareActivationEligibility(true,"1"));store.deviceId()
+        val first=AuthSession("guest","token","refresh","session",true)
+        store.saveAuthenticatedSession(first)
+        val receipt=checkNotNull(store.activationFact())
+        assertEquals("guest",receipt.owner);assertEquals("anonymous",receipt.method);assertEquals("device",receipt.deviceId)
+        val restored=AchatSessionStore(InstallationPreferences(data)){"replacement-device"}
+        assertTrue(restored.prepareActivationEligibility(false,"2"))
+        assertEquals(receipt,restored.activationFact())
+        restored.clearSession();restored.saveAuthenticatedSession(first.copy(userId="account",isAnonymous=false,epoch="next"))
+        assertEquals(receipt,restored.activationFact())
+        assertFalse(receipt.toString().contains("token"));assertFalse(receipt.toString().contains("refresh"))
+    }
+    @Test fun `legacy installation never creates activation and failed auth commits no partial fact`() {
+        val old=AchatSessionStore(InstallationPreferences(MemoryPreferences())){"device"}
+        old.saveSession(AuthSession("old","token","refresh","session",true))
+        assertFalse(old.prepareActivationEligibility(false,"1"));assertFalse(old.prepareActivationEligibility(true,"2"))
+        old.saveAuthenticatedSession(AuthSession("new","token","refresh","session",false));assertNull(old.activationFact())
+        val data=MemoryPreferences();val fresh=AchatSessionStore(InstallationPreferences(data)){"device"}
+        fresh.prepareActivationEligibility(true,"1");fresh.deviceId();data.failWrites=true
+        assertThrows(IllegalStateException::class.java){fresh.saveAuthenticatedSession(AuthSession("first","t","r","s",true))}
+        data.failWrites=false;assertNull(fresh.readSession());assertNull(fresh.activationFact())
+    }
+    @Test fun `eligibility write failure is repaired by atomic auth save before restart`() {
+        val data=MemoryPreferences();val first=AchatSessionStore(InstallationPreferences(data)){"device"}
+        data.failWrites=true
+        assertThrows(IllegalStateException::class.java){first.prepareActivationEligibility(true,"1")}
+        data.failWrites=false
+        val authentication=AchatSessionStore(InstallationPreferences(data)){"device"}
+        authentication.deviceId();authentication.saveAuthenticatedSession(AuthSession("original","t","r","s",true))
+        val fact=checkNotNull(authentication.activationFact())
+        val restart=AchatSessionStore(InstallationPreferences(data)){"device"}
+        assertTrue(restart.prepareActivationEligibility(false,"2"))
+        assertEquals("original",fact.owner);assertEquals(fact,restart.activationFact())
+    }
 }

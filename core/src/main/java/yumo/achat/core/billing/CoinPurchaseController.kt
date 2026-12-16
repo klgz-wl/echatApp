@@ -153,7 +153,9 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
                     is ConsumablePurchaseResult.Failure -> if(result.code==BillingResponseCode.CANCELLED)"cancel"else if(sdkLaunchAccepted)"pending"else"fail"
                     ConsumablePurchaseResult.InProgress -> null
                 }
-                reportedOrder?.let { id -> analyticsResult?.let { tracker.spreadsheetPaymentResult(false,it,paymentValues(it,"play_result"),session.userId,id) } }
+                val failureReason = if (analyticsResult == "fail") mutable.value.failureCode?.let { "billing_$it" }
+                    ?: mutable.value.failureStage?.let { "billing_${it.name.lowercase()}" } ?: "payment_failed" else null
+                reportedOrder?.let { id -> analyticsResult?.let { tracker.spreadsheetPaymentResult(false,it,paymentValues(it,"play_result",failureReason),session.userId,id) } }
             } catch (cancelled: CancellationException) {
                 if (mutable.value.epoch == session.epoch && mutable.value.status != CoinPurchaseStatus.COMPLETED) {
                     mutable.value = CoinPurchaseState(session.epoch, if(sdkLaunchAccepted)CoinPurchaseStatus.AWAITING_FULFILLMENT else CoinPurchaseStatus.FAILED, failureStage=activeStage,revision=revision,sdkLaunchAccepted=sdkLaunchAccepted,orderId=reportedOrder)
