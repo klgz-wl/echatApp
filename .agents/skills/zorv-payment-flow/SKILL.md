@@ -62,3 +62,17 @@ description: Diagnose or change Zorv diamond checkout, Play purchase evidence, b
 - Actual pending receipts retain pending protection through migration. Preserve original request/order and SDK evidence; detached known orders reconcile read-only, credit/revenue once on authoritative fulfillment and never replace a newer foreground order.
 
 - If a current official order is OFFICIAL_READY with explicit preparation failure, no SDK acceptance, and no openedAt, a same-product retry must release that old foreground intent and create a new business order so backend routing changes (such as enabling PAYU) take effect. Same-product retry continues to resume an old order only when the checkout actually launched or there is store/payment evidence.
+
+## Strict spreadsheet analytics override (2026-12-15)
+
+- Only canonical spreadsheet custom payment events remain. Actual package selection UI owns coin_package_click; PurchaseRouter buy dispatch never substitutes for that click. Real launch uses coin_pay_start/subscribe_pay_start with original business pay_id.
+- Results append coin_pay_result/subscribe_pay_result by original owner/pay_id/state; preserve amount and original currency, never FX-convert. SDK PURCHASED/consume and acknowledgement are receipt evidence, never authoritative fulfillment success. Subscription receipt claim/ACK remains at PURCHASED, while analytics success waits for current or historical backend fulfillment.
+- PaymentEngine backend paid+fulfilled is authoritative recharge success; SDK pending/unknown after launch remains pending. Explicit cancellation may append cancel. The shared canonical projector owns global app_pay and detail totals; no extra revenue emission at these callers.
+- User-confirmed operation-amount override (2026-12-15): freeze eligible base+bonus before creating the original order, persist with its owner/key, and use that snapshot only after authoritative paid+fulfilled. StoreProduct first-buy eligibility includes user purchase history; CoinProduct mapping carries that eligibility. Retry/recovery never replaces quantity with current catalog or wallet differences; legacy orders without snapshots remain unknown. If an authoritative order quantity differs, it takes precedence over the selected snapshot. Custom analytics removal never removes billing, consume/ACK, order recovery, payment client protocol receipts or ownership fences. Validate separately from real store/backend/platform acceptance.
+
+## Exact wallet quantity enrichment
+
+- Optional full wallet pagination may enrich a missing original diamond quantity from one exact payment_order/income/purchase transaction with a positive actual amount and matching original user. Never infer payment fulfillment from a wallet row. Persist enrichment before first success; already-reported success is never repeated or rewritten. Partial/ambiguous/foreign-owner results remain unknown. Preserve existing snapshots and fulfilled facts.
+
+## Order trigger context
+- New business orders send the entry trigger and trigger_context (module_name, page_name, optional popup_name, button_name and available real room/template/drama identifiers). Freeze this context at purchase ingress and persist it with the original order for retries; never reconstruct historical IDs from the current screen. Preserve historical storage compatibility with an optional field. Legacy checkout must forward the actual entry trigger instead of replacing it with the configured default. Validate request serialization and storage round trips; no real purchases are needed.

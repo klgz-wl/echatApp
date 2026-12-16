@@ -28,9 +28,8 @@ class ForegroundAnalyticsTest {
         scheduler.runPending()
 
         assertEquals(listOf("cold", "warm"), events.named("app_launch").map { it.parameters["launch_type"] })
-        assertEquals(true, events.named("app_launch").first().parameters["is_first_launch"])
+        assertEquals(true, events.named("app_active").single().parameters["is_new_user"])
         assertEquals(0, events.named("app_exit").size)
-        assertEquals(1, events.named("app_active").size)
     }
 
     @Test
@@ -55,11 +54,9 @@ class ForegroundAnalyticsTest {
         now = 2_100
         analytics.foreground(true)
 
-        val exit = events.named("app_exit").single()
-        assertEquals(1_000L, exit.parameters["session_duration"])
-        assertEquals("background_timeout", exit.parameters["exit_reason"])
+        assertEquals(0,events.named("app_exit").size)
+        assertEquals(2,events.named("app_active").size)
         assertEquals(1, newSessions)
-        assertEquals(2, events.named("app_active").size)
     }
 
     private class FakeScheduler {

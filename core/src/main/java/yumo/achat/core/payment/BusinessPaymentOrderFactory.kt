@@ -43,5 +43,7 @@ class BusinessPaymentOrderFactory @Inject constructor(
     override suspend fun create(productId: String, requestId: String, session: Session): PaymentBusinessOrder =
         legacy.createOrder(productId, requestId, session)
     override suspend fun createBusiness(productId: String, requestId: String, trigger: String, session: Session): PaymentBusinessOrder =
-        businessPaymentOrder(wallet.createOrder(productId, trigger, session), productId, session.userId)
+        createWithContext(productId, requestId, trigger, session, null)
+    override suspend fun createWithContext(productId: String, requestId: String, trigger: String, session: Session, context: Map<String, String>?): PaymentBusinessOrder =
+        businessPaymentOrder(wallet.createOrder(productId, trigger, session, context), productId, session.userId)
 }

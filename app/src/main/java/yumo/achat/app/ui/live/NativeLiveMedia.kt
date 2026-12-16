@@ -26,9 +26,18 @@ internal fun livePositionOwned(layer:Long,current:Long?,requested:Long?)=layer==
 internal fun liveStartAllowed(now:Long,startDeadline:Long,displayed:Boolean)=displayed || now<startDeadline
 internal fun liveMayAttach(version:Long,blockedVersion:Long?,foreground:Boolean)=foreground && version!=blockedVersion
 
+/** A duration belongs to the exact native playback version which supplied it. */
+internal class LiveNativeDurationFacts {
+ private var fact:Pair<Long,Long>?=null
+ fun record(version:Long,millis:Long,currentVersion:Long?,active:Boolean){
+  if(active&&version==currentVersion&&millis>0)fact=version to millis
+ }
+ fun seconds(version:Long):Double?=fact?.takeIf{it.first==version}?.second?.div(1000.0)
+}
+
 /** Owns both native textures so recomposition never rebuilds the held old video layer. */
 @Composable
-internal fun NativeLiveMedia(target:LiveMediaTarget?,muted:Boolean,onStarted:(Long)->Unit,onEnded:(Long)->Unit,onFailed:(Long)->Unit,modifier:Modifier=Modifier,blurSwitch:Boolean=false,onPosition:(Long,Long)->Unit={_,_->}) {
+internal fun NativeLiveMedia(target:LiveMediaTarget?,muted:Boolean,onStarted:(Long)->Unit,onEnded:(Long)->Unit,onFailed:(Long)->Unit,modifier:Modifier=Modifier,blurSwitch:Boolean=false,onPosition:(Long,Long)->Unit={_,_->},onDuration:(Long,Long)->Unit={_,_->}) {
  val context=androidx.compose.ui.platform.LocalContext.current
  val lifecycle=LocalLifecycleOwner.current.lifecycle
  val view=remember(context){LiveVideoLayers(context)}
@@ -36,6 +45,7 @@ internal fun NativeLiveMedia(target:LiveMediaTarget?,muted:Boolean,onStarted:(Lo
  val ended by rememberUpdatedState(onEnded)
  val failed by rememberUpdatedState(onFailed)
  val position by rememberUpdatedState(onPosition)
+ val duration by rememberUpdatedState(onDuration)
  DisposableEffect(view,lifecycle) {
   fun sync(){view.foreground(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
   val observer=LifecycleEventObserver{_,_->sync()}
@@ -45,6 +55,7 @@ internal fun NativeLiveMedia(target:LiveMediaTarget?,muted:Boolean,onStarted:(Lo
  AndroidView(factory={view},modifier=modifier,update={
   it.started={version->started(version)};it.ended={version->ended(version)};it.failed={version->failed(version)}
   it.position={version,millis->position(version,millis)}
+  it.duration={version,millis->duration(version,millis)}
   it.show(target,muted,blurSwitch)
  })
 }
@@ -64,6 +75,7 @@ internal class LiveVideoLayers(context:Context):FrameLayout(context) {
  var ended:(Long)->Unit={}
  var failed:(Long)->Unit={}
  var position:(Long,Long)->Unit={_,_->}
+ var duration:(Long,Long)->Unit={_,_->}
 
  fun foreground(value:Boolean) {
   if(active==value)return
@@ -195,7 +207,11 @@ internal class LiveVideoLayers(context:Context):FrameLayout(context) {
       }
      }
      p.setOnInfoListener{_,what,_->if(what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START){gate.rendered=true;firstFrame()};false}
-     p.setOnCompletionListener{if(valid())ended(target.version)}
+     p.setOnCompletionListener{completed->if(valid()){
+      // Read the completed native player, never a quoted/catalog clip length.
+      runCatching{completed.duration.toLong()}.getOrNull()?.takeIf{it>0}?.let{duration(target.version,it)}
+      ended(target.version)
+     }}
      p.setOnErrorListener{_,_,_->if(valid()){silence();failed(target.version)};true}
      p.setDataSource(context,android.net.Uri.parse(target.url))
      p.prepareAsync()

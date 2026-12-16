@@ -13,6 +13,30 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class BusinessEventQueueTest {
+    @Test fun `accepted registrations survive ordinary dedupe eviction and process recreation`() = runBlocking {
+        val store=MemoryDedupeStore()
+        val queue=BusinessEventQueue(8,dedupeLimit=1,dedupeStore=store)
+        queue.trackProduct("app_register",userId="owner",onceKey="auth_register:owner")
+        queue.confirm(withTimeout(1000){queue.events.first()},true)
+        repeat(3){index->
+            queue.trackProduct("short_player_play",userId="owner",onceKey="play:$index")
+            queue.confirm(withTimeout(1000){queue.events.first()},true)
+        }
+        val restored=BusinessEventQueue(8,dedupeLimit=1,dedupeStore=store)
+        restored.trackProduct("app_register",userId="owner",onceKey="auth_register:owner")
+        restored.trackProduct("app_register",userId="other",onceKey="auth_register:other")
+        val event=withTimeout(1000){restored.events.first()}
+        assertEquals("other",event.userId)
+        assertEquals(1,store.read().count{it.startsWith("registration:")})
+    }
+    @Test fun `original durable registration receipt keeps its occurrence time on retry`() = runBlocking {
+        val queue=BusinessEventQueue(8)
+        queue.trackProduct("app_register",mapOf("event_time" to 1234L,"register_method" to "anonymous"),"original-user","auth_register:original-user")
+        val fact=withTimeout(1000){queue.events.first()}
+        assertEquals(1234L,fact.eventTime)
+        assertEquals(1234L,fact.parameters["timestamp"])
+        assertEquals("original-user",fact.userId)
+    }
     @Test fun `product queue freezes routing and identity without changing legacy all events`() = runBlocking {
         val queue = BusinessEventQueue(8)
         queue.sessionId = "original-session"
@@ -136,7 +160,7 @@ class BusinessEventQueueTest {
         val events = withTimeout(1_000) { queue.events.take(3).toList() }
         assertFalse(events[0].parameters.containsKey("af_revenue"))
         assertFalse(events[1].parameters.containsKey("af_revenue"))
-        assertEquals(7.0, events[2].parameters["af_revenue"])
+        assertFalse(events[2].parameters.containsKey("af_revenue"))
     }
     @Test
     fun `once key survives queue recreation and remains user scoped`() = runBlocking {

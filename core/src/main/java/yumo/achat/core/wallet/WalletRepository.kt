@@ -76,10 +76,10 @@ class WalletRepository @Inject constructor(private val api: WalletApi,
         return when { membership && !diamond -> "membership"; diamond && !membership -> "diamond"; else -> null }
     }
 
-    suspend fun createOrder(productId: String, trigger: String, session: Session): CreatedOrder {
+    suspend fun createOrder(productId: String, trigger: String, session: Session, triggerContext: Map<String, String>? = null): CreatedOrder {
         if (sessions.current?.epoch != session.epoch) throw ServiceFailure.Superseded
         // 平台参与支付订单归属校验，使用必填字段保证默认序列化配置也会发送。
-        val order = api.createOrder(CreateOrderRequest(productId, trigger, platform = "android"), session).requireData()
+        val order = api.createOrder(CreateOrderRequest(productId, trigger, platform = "android", triggerContext = triggerContext), session).requireData()
         if (order.orderId.isBlank() || order.productId != productId) throw ServiceFailure.InvalidResponse
         if (sessions.current?.epoch != session.epoch) throw ServiceFailure.Superseded
         return order

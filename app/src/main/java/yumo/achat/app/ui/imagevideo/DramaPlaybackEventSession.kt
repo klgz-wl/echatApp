@@ -50,14 +50,3 @@ internal fun dramaEpisodeSelectionType(from: Int, to: Int): String = when {
     to < from -> "previous"
     else -> "skip"
 }
-
-/** Visible-page segments are independent of whether media ever started. */
-internal class DramaVisiblePageSession {
-    private var visibleSince: Long? = null
-    fun resume(now: Long) { if (visibleSince == null) visibleSince = now }
-    fun leave(now: Long): Long? {
-        val start = visibleSince ?: return null
-        visibleSince = null
-        return (now - start).coerceAtLeast(0)
-    }
-}

@@ -27,7 +27,10 @@ internal data class TrackedGenerationTask(
     val viewed: Boolean = false,
     val submittedAtMillis: Long = 0,
     val videoDurationSeconds: Int? = null,
-    val templateVip: Boolean = false,
+    val ownerUserId: String = "",
+    val vip: Boolean = false,
+    val hasDiamondCost: Boolean = false,
+    val debitSnapshot: yumo.achat.core.wallet.WalletDebitSnapshot? = null,
 ) {
     val isFinished: Boolean
         get() = isVisualGenerationFinished(status)
@@ -52,8 +55,9 @@ internal fun homeTaskStatusBadges(tasks: List<TrackedGenerationTask>): List<Home
 internal fun VisualGenerationTask.toTrackedGenerationTask(
     title: String,
     previous: TrackedGenerationTask? = null,
-): TrackedGenerationTask =
-    TrackedGenerationTask(
+): TrackedGenerationTask {
+    require(previous == null || previous.taskId == taskId) { "Generation task identity changed" }
+    return TrackedGenerationTask(
         taskId = taskId,
         title = title,
         modality = modality,
@@ -67,13 +71,19 @@ internal fun VisualGenerationTask.toTrackedGenerationTask(
         templateId = templateId,
         categoryId = previous?.categoryId.orEmpty(),
         quality = quality,
-        diamondCost = diamondCost,
+        // Acceptance fixes the original debit. Poll metadata cannot rewrite that fact.
+        diamondCost = previous?.takeIf { it.hasDiamondCost }?.diamondCost ?: diamondCost,
+        hasDiamondCost = true,
+        debitSnapshot = previous?.debitSnapshot ?: debitSnapshot,
         source = previous?.source.orEmpty(),
         viewed = previous?.viewed == true,
         submittedAtMillis = previous?.submittedAtMillis ?: 0,
         videoDurationSeconds = resource?.durationSeconds?.takeIf { it > 0 } ?: previous?.videoDurationSeconds,
-        templateVip = previous?.templateVip ?: false,
+        ownerUserId = previous?.ownerUserId.orEmpty(),
+        vip = previous?.vip == true,
     )
+
+}
 
 internal fun VisualResource.toTrackedGenerationTask(defaultTitle: String): TrackedGenerationTask =
     TrackedGenerationTask(
@@ -98,7 +108,8 @@ internal fun upsertTrackedGenerationTask(
     } else {
         updatedTask
     }
-    return listOf(merged) + tasks.filterNot { it.taskId == updatedTask.taskId }
+    val withOriginalDebit = merged.copy(debitSnapshot = existing?.debitSnapshot ?: merged.debitSnapshot)
+    return listOf(withOriginalDebit) + tasks.filterNot { it.taskId == updatedTask.taskId }
 }
 
 internal fun markTrackedGenerationTaskViewed(
@@ -135,10 +146,13 @@ internal fun encodeTrackedGenerationTasks(tasks: List<TrackedGenerationTask>): S
                 .put("category_id", task.categoryId)
                 .put("quality", task.quality)
                 .put("diamond_cost", task.diamondCost)
+                .put("has_diamond_cost", task.hasDiamondCost)
+                .put("debit_snapshot", task.debitSnapshot?.toJson())
                 .put("source", task.source)
-                .put("submittedAtMillis", task.submittedAtMillis)
-                .put("templateVip", task.templateVip)
-                .put("videoDurationSeconds", task.videoDurationSeconds)
+                .put("video_duration_seconds", task.videoDurationSeconds)
+                .put("submitted_at", task.submittedAtMillis)
+                .put("owner_user_id", task.ownerUserId)
+                .put("vip", task.vip)
                 .put("viewed", task.viewed),
         )
     }
@@ -165,14 +179,17 @@ internal fun decodeTrackedGenerationTasks(value: String?): List<TrackedGeneratio
                         errorMessage = item.optNullableString("error_message"),
                         pollIntervalSeconds = item.optInt("poll_interval_seconds", 3).coerceAtLeast(1),
                         requestId = item.optString("request_id"),
+                        submittedAtMillis = item.optLong("submitted_at", 0),
+                        videoDurationSeconds = item.optInt("video_duration_seconds", 0).takeIf { it > 0 },
+                        ownerUserId = item.optString("owner_user_id"),
+                        vip = item.optBoolean("vip", false),
                         templateId = item.optString("template_id"),
                         categoryId = item.optString("category_id"),
                         quality = item.optString("quality"),
                         diamondCost = item.optInt("diamond_cost", 0),
+                        hasDiamondCost = item.optBoolean("has_diamond_cost", false),
+                        debitSnapshot = yumo.achat.core.wallet.WalletDebitSnapshot.fromJson(item.optJSONObject("debit_snapshot")),
                         source = item.optString("source"),
-                        submittedAtMillis = item.optLong("submittedAtMillis"),
-                        templateVip = item.optBoolean("templateVip"),
-                        videoDurationSeconds = item.optInt("videoDurationSeconds").takeIf { it > 0 },
                         viewed = if (item.has("viewed")) {
                             item.optBoolean("viewed", false)
                         } else {

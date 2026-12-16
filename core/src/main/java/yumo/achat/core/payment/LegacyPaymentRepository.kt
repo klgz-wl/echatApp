@@ -73,8 +73,8 @@ class LegacyOrderRegistry @Inject constructor(private val storage: LegacyOrderSt
 @Singleton
 class LegacyPaymentRepository @Inject constructor(private val wallet: WalletRepository,
     private val config: BillingConfiguration, private val registry: LegacyOrderRegistry) {
-    suspend fun createOrder(productId: String, session: Session): String {
-        val order = wallet.createOrder(productId, config.defaultTrigger, session)
+    suspend fun createOrder(productId: String, session: Session, trigger: String = config.defaultTrigger, triggerContext: Map<String, String>? = null): String {
+        val order = wallet.createOrder(productId, trigger, session, triggerContext)
         registry.register(order.orderId, session.userId)
         return order.orderId
     }

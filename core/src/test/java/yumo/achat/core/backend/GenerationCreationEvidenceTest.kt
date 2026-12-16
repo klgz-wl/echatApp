@@ -118,7 +118,7 @@ class GenerationCreationEvidenceTest {
                     tokens += token
                     keys += exchange.requestHeaders.getFirst("Idempotency-Key")
                     if (token == "Bearer token") 401 to """{"code":40101,"message":"Expired"}"""
-                    else 200 to """{"code":0,"data":{"task_id":"task-1"}}"""
+                    else 200 to """{"code":0,"data":{"task_id":"task-1","diamond_cost":0}}"""
                 }
             }
             val bytes = body.toByteArray()
@@ -150,7 +150,7 @@ class GenerationCreationEvidenceTest {
     @Test
     fun `success codes still parse accepted task`() {
         for (code in listOf(0, 200)) {
-            withResponse(200, """{"code":$code,"data":{"task_id":"task-1","status":"queued"}}""") { client ->
+            withResponse(200, """{"code":$code,"data":{"task_id":"task-1","diamond_cost":0,"status":"queued"}}""") { client ->
                 assertEquals("task-1", create(client).taskId)
             }
         }

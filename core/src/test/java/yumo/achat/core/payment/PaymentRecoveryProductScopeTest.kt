@@ -86,7 +86,7 @@ class PaymentRecoveryProductScopeTest {
             assertEquals("membership", f.store.records.single().productType)
             assertEquals(stage, f.store.records.single().stage)
             assertTrue(f.api.statusQueries.isEmpty())
-            assertTrue(f.tracker.events.none { it.name == "purchase_success" })
+            assertTrue(f.tracker.events.none { it.name == "coin_pay_result" && it.values["pay_result"] == "success" })
         }
     }
     @Test fun anotherRealRechargeStillRecoversInsteadOfCreatingSecondCharge() = runBlocking {
@@ -116,7 +116,7 @@ class PaymentRecoveryProductScopeTest {
         engine.recharge(subscription.orderId)
         assertEquals(activeKey, engine.state.value.record!!.key)
         assertFalse(f.api.statusQueries.contains(subscription.orderId))
-        assertTrue(f.tracker.events.none { it.name == "purchase_success" })
+        assertTrue(f.tracker.events.none { it.name == "coin_pay_result" && it.values["pay_result"] == "success" })
         val isolated = f.store.records.single { it.key == subscription.key }
         assertEquals("membership", isolated.productType)
         assertNotEquals(PaymentStage.SUCCESS, isolated.stage)

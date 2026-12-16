@@ -53,6 +53,17 @@ class BusinessPaymentOrderFactoryTest {
         assertSame(sessions.current, api.owner)
         assertNull(legacy.request)
     }
+    @Test fun contextCreationReachesBusinessRequestWithoutChangingOwnerOrProduct() = runBlocking {
+        val sessions = SessionCoordinator(MemoryStorage())
+        sessions.saveLogin(AuthResponse("token", "refresh", "business-user"))
+        val api = Wallet(); val legacy = Legacy()
+        val factory: PaymentOrderFactory = BusinessPaymentOrderFactory(legacy, WalletRepository(api, sessions, WalletConfiguration("diamond", "store", 20)))
+        val context = mapOf("module_name" to "live", "room_id" to "room-42")
+        factory.createWithContext("coins", "request", "live_room", sessions.current!!, context)
+        assertEquals(CreateOrderRequest("coins", "live_room", "android", context), api.requests.single())
+        assertSame(sessions.current, api.owner)
+        assertNull(legacy.request)
+    }
     @Test fun oldCreationEntryKeepsLegacyRequestIdentity() = runBlocking {
         val sessions = SessionCoordinator(MemoryStorage())
         sessions.saveLogin(AuthResponse("token", "refresh", "business-user"))

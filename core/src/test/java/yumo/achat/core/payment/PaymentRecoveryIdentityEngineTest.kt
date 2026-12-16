@@ -60,8 +60,8 @@ class PaymentRecoveryIdentityEngineTest {
         assertEquals(saved.source,restored.source);assertEquals(saved.orderCreationSource,restored.orderCreationSource)
         assertEquals(saved.orderCreationTrigger,restored.orderCreationTrigger);assertTrue(restored.orderCreateStarted)
         f.api.status="paid";f.api.fulfillment="fulfilled";engine.poll(saved.key);engine.poll(saved.key)
-        val event=f.tracker.events.single {it.name=="purchase_success"}
-        assertEquals(3.49,event.values["af_revenue"]);assertEquals("EUR",event.values["af_currency"])
+        val event=f.tracker.events.single {it.name=="coin_pay_result" && it.values["pay_result"]=="success"}
+        assertEquals(3.49,event.values["price"]);assertEquals("EUR",event.values["currency"])
     }
     @Test fun knownMatchingOrderKeepsItsOriginalRequestKeyInsteadOfDuplicatingHistory()=runBlocking {
         val f=PaymentEngineTest.Fixture();f.login();f.api.recovered=remote().copy(status="paid")

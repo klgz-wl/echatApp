@@ -8,6 +8,82 @@ import org.junit.Test
 import yumo.achat.core.wallet.CoinProduct
 
 class PaymentEngineTest {
+    private fun walletIncome(orderId: String, userId: String, amount: Int = 125) =
+        yumo.achat.core.backend.WalletTransaction("tx", "income", amount, null, "purchase", "old", 999,
+            orderId, "payment_order", userId = userId)
+
+    @Test fun `exact wallet income enriches legacy quantity before fulfilled success only`() = runBlocking {
+        val f = Fixture(); f.login(); var engine = f.engine()
+        engine.buy("coins", "store")
+        val record = f.store.records.single()
+        val row = walletIncome(record.orderId!!, record.userId)
+        engine.reconcileWalletQuantities(listOf(row), complete = true)
+        assertEquals(125L, f.store.records.single().originalCoinAmount)
+        assertNotEquals(PaymentStage.SUCCESS, f.store.records.single().stage)
+        assertFalse(f.tracker.events.any { it.values["pay_result"] == "success" })
+        engine = f.engine(); engine.restore()
+        f.api.status = "paid"; f.api.fulfillment = "fulfilled"; engine.poll(record.key)
+        assertEquals(125L, f.store.records.single().fulfilledCoinAmount)
+        val count = f.tracker.events.size
+        engine.reconcileWalletQuantities(listOf(row.copy(amount = 500)), complete = true)
+        assertEquals(125L, f.store.records.single().fulfilledCoinAmount)
+        assertEquals(count, f.tracker.events.size)
+    }
+
+    @Test fun `wallet enrichment rejects partial foreign signed ambiguous and already successful facts`() = runBlocking {
+        val f = Fixture(); f.login(); val engine = f.engine(); engine.buy("coins", "store")
+        val record = f.store.records.single(); val row = walletIncome(record.orderId!!, record.userId)
+        engine.reconcileWalletQuantities(listOf(row), complete = false)
+        listOf(
+            listOf(row.copy(userId = "foreign")), listOf(row.copy(amount = -125)),
+            listOf(row.copy(amount = 0)), listOf(row.copy(type = "expense")),
+            listOf(row.copy(category = "reward")), listOf(row, row.copy(id = "another")),
+        ).forEach { engine.reconcileWalletQuantities(it, complete = true) }
+        assertNull(f.store.records.single().originalCoinAmount)
+        f.api.status = "paid"; f.api.fulfillment = "fulfilled"; engine.poll(record.key)
+        val success = f.store.records.single()
+        val count = f.tracker.events.size
+        engine.reconcileWalletQuantities(listOf(row), complete = true)
+        assertEquals(success, f.store.records.single())
+        assertEquals(count, f.tracker.events.size)
+    }
+
+    @Test fun `original eligible coin quantity survives catalog changes retry restart and repeated fulfillment`() = runBlocking {
+        val f = Fixture(); f.login()
+        var engine = f.engine()
+        val original = CoinProduct("coins", "diamond", "Coins", 2.99, coins = 100,
+            bonus = 10, firstBuyPromotion = true, firstBuyBonus = 80, originalPrice = 2.99)
+        engine.buy("coins", "store", original)
+        val key = engine.state.value.record!!.key
+        assertEquals(180L, f.store.records.single().originalCoinAmount)
+        val originalRecord = f.store.records.single()
+        engine.reconcileWalletQuantities(listOf(walletIncome(originalRecord.orderId!!, originalRecord.userId, 999)), complete = true)
+        assertEquals(180L, f.store.records.single().originalCoinAmount)
+        assertNull(f.store.records.single().fulfilledCoinAmount)
+        engine.buy("coins", "store", original.copy(coins = 900, firstBuyPromotion = false))
+        assertEquals(180L, f.store.records.single().originalCoinAmount)
+        engine = f.engine(); engine.restore()
+        f.api.status = "paid"; engine.poll(key)
+        assertNull(f.store.records.single().fulfilledCoinAmount)
+        assertFalse(f.tracker.events.any { it.values.containsKey("coin_amount") })
+        f.api.fulfillment = "fulfilled"; engine.poll(key); engine.poll(key); engine.restore()
+        assertEquals(180L, f.store.records.single().fulfilledCoinAmount)
+        val success = f.tracker.events.filter { it.name == "coin_pay_result" && it.values["pay_result"] == "success" }
+        assertEquals(1, success.size)
+        assertEquals(180L, success.single().values["coin_amount"])
+    }
+
+    @Test fun `legacy order without quantity never borrows selected catalog on reconciliation`() = runBlocking {
+        val f = Fixture(); f.login(); val engine = f.engine()
+        engine.buy("coins", "store")
+        val key = engine.state.value.record!!.key
+        engine.buy("coins", "store", CoinProduct("coins", "diamond", "Coins", 2.99, coins = 100, bonus = 10))
+        f.api.status = "paid"; f.api.fulfillment = "fulfilled"; engine.poll(key)
+        assertNull(f.store.records.single().originalCoinAmount)
+        assertNull(f.store.records.single().fulfilledCoinAmount)
+        assertFalse(f.tracker.events.single { it.name == "coin_pay_result" && it.values["pay_result"] == "success" }.values.containsKey("coin_amount"))
+    }
+
     @Test fun `real Play pending is not reclassified as a missing callback`() = runBlocking {
         val f = Fixture(); f.login(); f.api.official = true
         var engine = f.engine(); engine.buy("coins", "main")
@@ -53,6 +129,28 @@ class PaymentEngineTest {
         engine.officialResultUnconfirmed(key)
         assertEquals(PaymentStage.SUCCESS, engine.state.value.record?.stage)
     }
+    @Test fun `business create forwards frozen context and keeps it across restoration`() = runBlocking {
+        val f = Fixture(); f.login()
+        var sent: Map<String, String>? = null
+        val factory = object : PaymentOrderFactory {
+            override val creationSource = "business"
+            override suspend fun create(productId: String, requestId: String, session: Session): PaymentBusinessOrder = error("unexpected legacy create")
+            override suspend fun createWithContext(productId: String, requestId: String, trigger: String, session: Session, context: Map<String, String>?): PaymentBusinessOrder {
+                assertEquals("live_room", trigger)
+                sent = context
+                return PaymentBusinessOrder("order", "user", "order")
+            }
+        }
+        fun engine() = PaymentEngine(f.store, f.api, factory, f.sessions,
+            PaymentEventSink { _, _, _, _, _ -> }, PaymentClock { f.now }, f.config)
+        val context = mutableMapOf("room_id" to "original-room")
+        engine().buy("coins", "live_room", triggerContext = context)
+        context["room_id"] = "another-room"
+        assertEquals("original-room", sent?.get("room_id"))
+        engine().restore()
+        assertEquals("original-room", f.store.records.single().orderTriggerContext?.get("room_id"))
+    }
+
     @Test fun `unknown business create is not automatically repeated on retry or restart`() = runBlocking {
         val f = Fixture(); f.login()
         var creates = 0
@@ -123,7 +221,7 @@ class PaymentEngineTest {
         engine.recharge(old.orderId); engine.recharge(old.orderId)
         assertEquals(current.key, engine.state.value.record!!.key)
         assertEquals(PaymentStage.SUCCESS, f.store.records.single { it.key == old.key }.stage)
-        assertEquals(1, f.tracker.events.count { it.name == "purchase_success" })
+        assertEquals(1, f.tracker.events.count { it.name == "coin_pay_result" && it.values["pay_result"] == "success" })
     }
 
     @Test fun `checkout query transport failure retains usable visible state`() = runBlocking {
@@ -155,7 +253,7 @@ class PaymentEngineTest {
 
         assertEquals(true, engine.officialResult(key, cancelledOrUnavailable = false))
         assertNull(engine.state.value.record)
-        assertEquals(1, f.tracker.events.count { it.name == "purchase_success" })
+        assertEquals(1, f.tracker.events.count { it.name == "coin_pay_result" && it.values["pay_result"] == "success" })
     }
 
     @Test fun `official reconciliation survives local deadline and restores historical timeout`() = runBlocking {
@@ -183,7 +281,7 @@ class PaymentEngineTest {
         assertEquals(PaymentStage.SUCCESS, f.store.records.single { it.key == key }.stage)
         assertEquals(currentKey, engine.state.value.record!!.key)
         assertFalse(engine.pollReleasedOrders())
-        assertEquals(1, f.tracker.events.count { it.name == "purchase_success" })
+        assertEquals(1, f.tracker.events.count { it.name == "coin_pay_result" && it.values["pay_result"] == "success" })
     }
 
     @Test fun `official accepted order is reused after status failure`() = runBlocking {
@@ -284,24 +382,19 @@ class PaymentEngineTest {
         val f = Fixture(); f.login(); val engine = f.engine()
         engine.buy("coins", "generation", CoinProduct("coins", "coin", "Coins", 9.99, originalPrice = 2.99)); val key = engine.state.value.record!!.key
         engine.opened(key); engine.opened(key)
-        assertEquals(1, f.tracker.events.count { it.name == "initiate_pay" })
+        assertEquals(1, f.tracker.events.count { it.name == "coin_pay_start" })
         f.api.status = "paid"; engine.poll(key)
-        assertFalse(f.tracker.events.any { it.values["status"] == "success" })
-        assertFalse(f.tracker.events.any { it.name == "purchase_success" })
+        assertFalse(f.tracker.events.any { it.values["pay_result"] == "success" })
+        assertTrue(f.tracker.events.any { it.name == "coin_pay_result" && it.values["pay_result"] == "pending" })
+        assertFalse(f.tracker.events.any { it.name == "coin_pay_result" && it.values["pay_result"] == "success" })
         f.api.fulfillment = "fulfilled"; engine.poll(key); engine.poll(key); engine.restore()
-        val successes = f.tracker.events.filter { it.values["status"] == "success" }
-        assertEquals(listOf("purchase_success"), successes.map { it.name })
-        val purchase = successes.single { it.name == "purchase_success" }
-        assertEquals("channel", purchase.values["pay_method"])
-        assertEquals("SERVICE", purchase.values["payment_flow"])
+        val successes = f.tracker.events.filter { it.values["pay_result"] == "success" }
+        assertEquals(listOf("coin_pay_result"), successes.map { it.name })
+        val purchase = successes.single { it.name == "coin_pay_result" && it.values["pay_result"] == "success" }
         assertEquals("coins", purchase.values["package_id"])
-        assertEquals("coins", purchase.values["af_content_id"])
-        assertEquals("recharge", purchase.values["af_content_type"])
-        assertEquals("user", purchase.values["self_user_id"])
-        assertEquals("generation", purchase.values["trigger"])
-        assertEquals(2.99, purchase.values["af_revenue"])
-        assertEquals("USD", purchase.values["af_currency"])
-        assertEquals("catalog_quote", purchase.values["price_source"])
+        assertEquals("generation", purchase.values["source"])
+        assertEquals(2.99, purchase.values["price"])
+        assertEquals("USD", purchase.values["currency"])
         assertEquals(2.99, f.store.records.single().quotePrice)
         assertFalse(f.tracker.events.any { it.name.startsWith("purchase_client") })
     }
@@ -315,25 +408,25 @@ class PaymentEngineTest {
         engine = f.engine(); engine.restore()
         f.api.status = "paid"; f.api.fulfillment = "fulfilled"
         engine.poll(key); engine.poll(key)
-        assertEquals(2.99, f.tracker.events.single { it.name == "purchase_success" }.values["af_revenue"])
+        assertEquals(2.99, f.tracker.events.single { it.name == "coin_pay_result" && it.values["pay_result"] == "success" }.values["price"])
         assertEquals(2.99, f.store.records.single().quotePrice)
     }
     @Test fun `服务端取消订单单独记录取消不记交易失败`() = runBlocking {
         val f = Fixture(); f.login(); val engine = f.engine()
         engine.buy("coins", "home_balance"); val key = engine.state.value.record!!.key
         engine.opened(key); f.api.status = "cancelled"; engine.poll(key)
-        assertFalse(f.tracker.events.any { it.name == "purchase_success" })
+        assertFalse(f.tracker.events.any { it.name == "coin_pay_result" && it.values["pay_result"] == "success" })
     }
     @Test fun `关闭与轮询超时埋点不是交易失败`() = runBlocking {
         val f = Fixture(); f.login(); val engine = f.engine()
         engine.buy("coins", "home_balance"); val key = engine.state.value.record!!.key
         engine.opened(key); engine.close(key)
-        assertFalse(f.tracker.events.any { it.name == "purchase_success" })
+        assertFalse(f.tracker.events.any { it.name == "coin_pay_result" && it.values["pay_result"] == "success" })
         val timeout = Fixture(); timeout.login(); val waiting = timeout.engine()
         waiting.buy("coins", "home_balance"); val timeoutKey = waiting.state.value.record!!.key
         waiting.opened(timeoutKey); timeout.now += 600_001; waiting.poll(timeoutKey)
         assertTrue(timeout.events.contains("timeout_cancel"))
-        assertFalse(timeout.tracker.events.any { it.name == "purchase_success" })
+        assertFalse(timeout.tracker.events.any { it.name == "coin_pay_result" && it.values["pay_result"] == "success" })
     }
     @Test fun `外部浏览器超时也记录超时取消`() = runBlocking {
         val f = Fixture(); f.login(); f.api.openMode = "external_browser"; val engine = f.engine()
@@ -706,15 +799,10 @@ class PaymentEngineTest {
         f.api.fulfillment = "fulfilled"
         engine.poll(key)
         assertEquals(PaymentStage.SUCCESS, engine.state.value.record?.stage)
-        val purchase = f.tracker.events.single { it.name == "purchase_success" }
-        assertEquals(4.99, purchase.values["af_price"])
-        assertEquals("google_play", purchase.values["price_source"])
-        assertEquals("google_play", purchase.values["pay_method"])
-        assertEquals("SERVICE", purchase.values["payment_flow"])
-        assertEquals("server-sku", purchase.values["af_content_id"])
-        assertEquals("recharge", purchase.values["af_content_type"])
-        assertEquals("main", purchase.values["trigger"])
-        assertEquals(4.99, purchase.values["af_revenue"])
+        val purchase = f.tracker.events.single { it.name == "coin_pay_result" && it.values["pay_result"] == "success" }
+        assertEquals(4.99, purchase.values["price"])
+        assertEquals("main", purchase.values["source"])
+        assertEquals(4.99, purchase.values["price"])
     }
     @Test fun `待发币不是成功关闭与轮询并发只认一次成功`() = runBlocking {
         val f=Fixture(); f.login(); val engine=f.engine(); engine.buy("coins","generation")
@@ -725,7 +813,7 @@ class PaymentEngineTest {
         coroutineScope { launch { engine.poll(key) }; launch { engine.close(key) } }
         assertEquals(PaymentStage.SUCCESS,engine.state.value.record?.stage)
         assertEquals(1,f.events.count { it.startsWith("paid_") })
-        assertEquals(1, f.tracker.events.count { it.name == "purchase_success" })
+        assertEquals(1, f.tracker.events.count { it.name == "coin_pay_result" && it.values["pay_result"] == "success" })
         engine.shown(key); val shown=engine.state.value.record?.successShownAt
         f.now+=1000; engine.shown(key); assertEquals(shown,engine.state.value.record?.successShownAt)
     }
@@ -767,7 +855,7 @@ class PaymentEngineTest {
         engine.recharge(old.orderId); engine.recharge(old.orderId)
         assertEquals(current.key, engine.state.value.record!!.key)
         assertEquals(PaymentStage.SUCCESS, f.store.records.single { it.key == old.key }.stage)
-        assertEquals(1, f.tracker.events.count { it.name == "purchase_success" })
+        assertEquals(1, f.tracker.events.count { it.name == "coin_pay_result" && it.values["pay_result"] == "success" })
     }
 
     @Test fun `其他账号不能查询或确认旧订单`() = runBlocking {

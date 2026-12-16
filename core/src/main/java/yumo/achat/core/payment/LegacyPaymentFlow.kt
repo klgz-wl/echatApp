@@ -17,9 +17,9 @@ class LegacyPaymentFlow @Inject constructor(private val orders: LegacyPaymentRep
     private val purchases: CoinPurchaseController, private val sessions: SessionCoordinator) {
     private val failures = MutableSharedFlow<String>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val failureEvents = failures.asSharedFlow()
-    suspend fun buy(activity: Activity, product: CoinProduct, source: String, isPresentationValid: () -> Boolean = { true }) {
+    suspend fun buy(activity: Activity, product: CoinProduct, source: String, isPresentationValid: () -> Boolean = { true }, triggerContext: Map<String, String>? = null) {
         val epoch = sessions.current?.epoch ?: return
-        purchases.buyLegacy(activity, product, epoch, source, isPresentationValid) { orders.createOrder(product.id, it) }
+        purchases.buyLegacy(activity, product, epoch, source, isPresentationValid) { orders.createOrder(product.id, it, source, triggerContext) }
         val result = purchases.state.value
         if (sessions.current?.epoch == epoch && result.epoch == epoch && result.status == CoinPurchaseStatus.FAILED)
             failures.tryEmit(epoch)

@@ -19,7 +19,7 @@ class CallbackBackendEventQueueTest {
         val store = MemoryBackendRequestStore()
         val request = ReportEventRequest("device", "z_attribution_success", 123L, null,
             "test.app", "1", "android", emptyMap())
-        store.write(listOf(request, request.copy(eventType = "z_attribution_failure"), request.copy(eventType = "z_page_view")))
+        store.write(listOf(request, request.copy(eventType = "z_attribution_failure"), request.copy(eventType = "z_profile_view")))
         BackendHttpAnalyticsSink(
             api = object : EventApi {
                 override suspend fun reportEvent(request: ReportEventRequest): Response<ApiResponse<Unit>> {
@@ -32,7 +32,7 @@ class CallbackBackendEventQueueTest {
             store = store,
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
         ).initialize()
-        assertEquals(listOf("z_page_view"), sent)
+        assertEquals(listOf("z_profile_view"), sent)
         assertTrue(store.read().isEmpty())
     }
 

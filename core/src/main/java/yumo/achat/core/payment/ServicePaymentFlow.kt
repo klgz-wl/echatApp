@@ -18,7 +18,7 @@ import javax.inject.Singleton
 class ServicePaymentFlow @Inject constructor(private val engine: PaymentEngine,
     private val purchases: CoinPurchaseController, private val sessions: SessionCoordinator,
     private val billingConfiguration: BillingConfiguration) {
-    suspend fun buy(product: CoinProduct, source: String) = engine.buy(product.id, source, product)
+    suspend fun buy(product: CoinProduct, source: String, triggerContext: Map<String, String>? = null) = engine.buy(product.id, source, product, triggerContext = triggerContext)
 
     /** 即使配置切为旧流程，已初始化的新订单仍使用原订单及服务器返回的 SKU。 */
     suspend fun launchOfficial(activity: Activity, key: String, epoch: String, isPresentationValid: () -> Boolean = { true }) {

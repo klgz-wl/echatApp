@@ -25,6 +25,12 @@ data class CoinProduct(val id: String, val type: String, val name: String,
     val playProductId: String? get() = googleProductId ?: thirdPartyProductId
     val displayPrice: Double? get() = if (firstBuyPromotion) firstBuyPrice ?: originalPrice else originalPrice
     val displayBonus: Long get() = if (firstBuyPromotion) firstBuyBonus ?: 0 else bonus ?: 0
+    /** Frozen only for a matching new order; missing/invalid values remain unknown. */
+    val orderCoinAmount: Long? get() {
+        val base = coins?.takeIf { it >= 0 } ?: return null
+        val extra = displayBonus.takeIf { it >= 0 } ?: return null
+        return if (base <= Long.MAX_VALUE - extra) base + extra else null
+    }
     val showBonus: Boolean get() = firstBuyPromotion || displayBonus > 0
     val canDisplay: Boolean get() = coins != null && displayPrice != null
 }
@@ -38,7 +44,8 @@ data class CoinTransaction(val id: String, val type: String, val amount: Long,
 @Serializable data class TransactionsResponse(val transactions: List<CoinTransaction>, val total: Int,
     val page: Int, @SerialName("page_size") val pageSize: Int)
 @Serializable data class CreateOrderRequest(@SerialName("product_id") val productId: String,
-    val trigger: String, val platform: String)
+    val trigger: String, val platform: String,
+    @SerialName("trigger_context") val triggerContext: Map<String, String>? = null)
 @Serializable data class CreatedOrder(@SerialName("order_id") val orderId: String,
     @SerialName("product_id") val productId: String, val status: String,
     @SerialName("obfuscated_account_id") val obfuscatedAccountId: String? = null,

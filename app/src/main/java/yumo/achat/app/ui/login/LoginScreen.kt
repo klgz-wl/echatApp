@@ -80,25 +80,21 @@ fun LoginScreen(
     onAccountLogin: (String, String) -> Unit,
     onNavigate: () -> Unit = {},
 ) {
-    val analyticsContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    val telemetry = remember(analyticsContext) { yumo.achat.app.analytics.LoginTelemetry(analyticsContext) }
+    val telemetryContext=androidx.compose.ui.platform.LocalContext.current
+    val telemetry = remember(telemetryContext) { yumo.achat.app.analytics.LoginTelemetry(telemetryContext) }
     var page by rememberSaveable { mutableStateOf(LoginPage.Choice) }
     var agreed by rememberSaveable { mutableStateOf(true) }
     var account by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var localError by remember { mutableStateOf<Int?>(null) }
-    val loginActivity = androidx.activity.compose.LocalActivity.current
-    BackHandler(page == LoginPage.Choice && !submitting && loginActivity != null) {
-        telemetry.event("login_cancel")
-        loginActivity?.finish()
-    }
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val agreementDescription = stringResource(R.string.login_agreement_checkbox)
     fun closeKeyboard() { keyboard?.hide(); focus.clearFocus() }
     fun submitAccount() {
         if (submitting) return
+        telemetry.event("login_account_submit","account_pwd",mapOf("submit_result" to "ready"))
         closeKeyboard()
         localError = if (!agreed) R.string.login_agreement_required
         else if (!validLoginInput(account, password)) {
@@ -107,7 +103,10 @@ fun LoginScreen(
         if (localError == null) onAccountLogin(account, password)
     }
     BackHandler(page != LoginPage.Choice) {
-        if (page == LoginPage.Account) telemetry.event("login_switch", mapOf("before_login_type" to "account_pwd", "after_login_type" to "anonymous"))
+        if(page==LoginPage.Account) {
+            telemetry.event("login_cancel","account_pwd")
+            telemetry.event("login_switch","anonymous",mapOf("before_login_type" to "account_pwd","after_login_type" to "anonymous"))
+        }
         page = LoginPage.Choice
         localError = null
         onNavigate()
@@ -171,10 +170,7 @@ fun LoginScreen(
                 Box(
                     Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(14.dp))
                         .border(1.dp, Color.White.copy(alpha = .36f), RoundedCornerShape(14.dp))
-                        .clickable(enabled = !submitting) {
-                            telemetry.event("login_switch", mapOf("before_login_type" to "anonymous", "after_login_type" to "account_pwd"))
-                            page = LoginPage.Account; localError = null; onNavigate()
-                        },
+                        .clickable(enabled = !submitting) { telemetry.event("login_switch","account_pwd",mapOf("before_login_type" to "anonymous","after_login_type" to "account_pwd")); page = LoginPage.Account; localError = null; onNavigate() },
                     contentAlignment = Alignment.Center,
                 ) { Text(stringResource(R.string.login_account_option), color = Color.White, fontWeight = FontWeight.Medium) }
                 Spacer(Modifier.height(45.dp))
@@ -197,10 +193,7 @@ fun LoginScreen(
                 }
             } else {
                 Row(Modifier.fillMaxWidth().padding(top = 17.dp)) {
-                    BackCircle {
-                        telemetry.event("login_switch", mapOf("before_login_type" to "account_pwd", "after_login_type" to "anonymous"))
-                        page = LoginPage.Choice; localError = null; onNavigate()
-                    }
+                    BackCircle { telemetry.event("login_cancel","account_pwd"); telemetry.event("login_switch","anonymous",mapOf("before_login_type" to "account_pwd","after_login_type" to "anonymous")); page = LoginPage.Choice; localError = null; onNavigate() }
                 }
                 Spacer(Modifier.height(135.dp))
                 ProtocolPill(stringResource(R.string.login_auth_protocol), magenta)

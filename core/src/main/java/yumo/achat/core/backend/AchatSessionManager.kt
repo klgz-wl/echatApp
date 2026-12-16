@@ -83,7 +83,7 @@ internal class AchatSessionManager(
 
     private suspend fun establishSession(login: suspend () -> AuthSession): AuthSession = try {
         login().also { session ->
-            store.saveSession(session)
+            store.saveAuthenticatedSession(session)
             mutableSessionInvalidated.value = false
             reportAttribution(session)
             requireOwner(session)

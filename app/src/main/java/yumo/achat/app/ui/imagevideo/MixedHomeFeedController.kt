@@ -27,9 +27,9 @@ internal class MixedHomeFeedController(
     private val isOwner: suspend () -> Boolean = { true },
     private val analytics: LiveAnalytics = LiveAnalytics.None,
 ) {
-    var initialRequestStartedMillis: Long = 0
-        private set
     var entries by mutableStateOf<List<HomeFeedEntry>>(emptyList())
+        private set
+    var requestStartedAtMillis: Long? = null
         private set
     var loading by mutableStateOf(false)
         private set
@@ -60,9 +60,7 @@ internal class MixedHomeFeedController(
         if (closed || entries.none { it.key == entryKey }) return
         val entry = entries.first { it.key == entryKey }
         if (entry.absoluteIndex > acknowledged && entryKey !in shown && entry.item.kind in supportedFeedKinds) {
-            analytics.event("feed_item_expose", mapOf("source" to "home", "batch_id" to entry.batchId,
-                "resource_id" to entry.item.resourceId, "item_kind" to entry.item.kind, "position" to entry.absoluteIndex + 1),
-                "feed_expose:${entry.batchId}:${entry.absoluteIndex}")
+
         }
         shown += entryKey
         if (!error) pump()
@@ -70,7 +68,7 @@ internal class MixedHomeFeedController(
 
     fun retry() {
         if (closed || !error || job?.isActive == true) return
-        analytics.event("feed_retry", mapOf("source" to "home", "fail_reason" to lastFailure))
+
         error = false
         recoveryUsed = false
         pump()
@@ -128,12 +126,10 @@ internal class MixedHomeFeedController(
                     try {
                         val current = batch
                         if (current == null) {
-                            if (initialRequestStartedMillis == 0L) initialRequestStartedMillis = System.nanoTime() / 1_000_000
+                            if(entries.isEmpty()) requestStartedAtMillis = System.currentTimeMillis()
                             val result = HomeLoadDiagnostics.timed("feed") {gateway.homeFeed(requestId)}
                             if (!owns(token)) return@launch
-                            analytics.event("feed_load_result", mapOf("source" to "home", "is_success" to true,
-                                "batch_id" to result.batchId, "item_count" to result.items.size, "offset" to result.offset,
-                                "is_retry" to loadRetry, "request_id" to liveRequestId(requestId)))
+
                             loadRetry = false
                             if (result.items.isEmpty()) {
                                 exhausted = true
@@ -157,9 +153,7 @@ internal class MixedHomeFeedController(
                         val ack = checkNotNull(pendingAck)
                         gateway.acknowledgeHomeFeed(ack.batchId, ack.index, ack.key)
                         if (!owns(token)) return@launch
-                        analytics.event("feed_ack_result", mapOf("source" to "home", "is_success" to true,
-                            "batch_id" to ack.batchId, "acked_through_index" to ack.index, "ack_count" to (ack.index - acknowledged)),
-                            "feed_ack:${ack.batchId}:${ack.key}:success")
+
                         acknowledged = ack.index
                         pendingAck = null
                         if (acknowledged == current.offset + current.items.lastIndex) {
@@ -173,12 +167,10 @@ internal class MixedHomeFeedController(
                         lastFailure = feedFailureReason(failure)
                         val ack = pendingAck
                         if (ack != null) {
-                            analytics.event("feed_ack_result",mapOf("source" to "home","is_success" to false,"batch_id" to ack.batchId,
-                                "stage" to "ack","fail_reason" to lastFailure,"is_retry" to ack.retry))
+
                             ack.retry = true
                         } else {
-                            analytics.event("feed_load_result",mapOf("source" to "home","is_success" to false,
-                                "stage" to "fetch","fail_reason" to lastFailure,"is_retry" to loadRetry))
+
                             loadRetry = true
                         }
                         val invalidated = failure is HomeFeedServiceException &&

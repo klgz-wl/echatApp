@@ -12,15 +12,18 @@ fun interface MediaReportRepository {
     suspend fun submit(report: MediaReport)
 }
 
-/** Local stand-in for a future report API. Cancellation propagates through delay. */
+/** No backend exists yet. Local completion must never masquerade as server acceptance. */
 class LocalMediaReportRepository(
     private val durationMillis: () -> Long = { Random.nextLong(1_000L, 2_001L) },
     private val wait: suspend (Long) -> Unit = { delay(it) },
 ) : MediaReportRepository {
     override suspend fun submit(report: MediaReport) {
         wait(durationMillis())
+        throw ReportBackendUnavailableException()
     }
 }
+
+class ReportBackendUnavailableException : IllegalStateException("Report backend unavailable")
 
 enum class ReportSubmissionState { Idle, Submitting, Success, Failure }
 

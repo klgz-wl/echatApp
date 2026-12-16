@@ -84,7 +84,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        yumo.achat.app.analytics.SpreadsheetIdentity(applicationContext).recordLaunch(intent)
         lifecycleScope.launch(Dispatchers.IO) { AppConfigRuntime.get(applicationContext).start() }
         if (shouldEnableSecureWindow(BuildConfig.ENABLE_SECURE_WINDOW, BuildConfig.DEBUG)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

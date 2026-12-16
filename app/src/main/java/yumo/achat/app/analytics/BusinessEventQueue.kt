@@ -36,7 +36,9 @@ internal class BusinessEventQueue(
 ) : EventTracker {
     private val channel = Channel<BusinessEvent>(capacity)
     val events = channel.receiveAsFlow()
-    private val onceKeys = LinkedHashSet(dedupeStore.read().takeLast(dedupeLimit))
+    private val restoredKeys=dedupeStore.read()
+    private val registrationKeys=LinkedHashSet(restoredKeys.filter{it.startsWith("registration:")})
+    private val onceKeys = LinkedHashSet(restoredKeys.filterNot{it.startsWith("registration:")}.takeLast(dedupeLimit))
     private val inFlightKeys = mutableSetOf<String>()
     private val persistenceLock = Any()
     @Volatile var mode: String = "unknown"
@@ -48,20 +50,22 @@ internal class BusinessEventQueue(
     @Synchronized
     private fun enqueue(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?, scope: AnalyticsScope) {
         if (name.isBlank()) return
-        val dedupeKey = onceKey?.let { onceKey(userId, it) }
-        if (dedupeKey != null && (dedupeKey in onceKeys || dedupeKey in inFlightKeys)) return
-        val eventTime = System.currentTimeMillis()
+        val dedupeKey = onceKey?.let { (if(name=="app_register")"registration:"else"") + onceKey(userId, it) }
+        if (dedupeKey != null && (dedupeKey in registrationKeys || dedupeKey in onceKeys || dedupeKey in inFlightKeys)) return
+        val now = System.currentTimeMillis()
+        val eventTime = if(name == "app_register")
+            (parameters["event_time"] as? Number)?.toLong()?.takeIf { it > 0 && it <= now } ?: now
+        else now
         val sent = channel.trySend(
             BusinessEvent(
                 name = name,
-                parameters = businessRevenueParameters(name, parameters) +
-                    (if (mode in setOf("A", "B")) mapOf("side_type" to "${mode}_side") else emptyMap()) + mapOf(
+                parameters = businessRevenueParameters(name, parameters) + mapOf(
                     "event_id" to UUID.randomUUID().toString(),
                     "event_time" to eventTime,
                     "timestamp" to eventTime,
                     "session_id" to sessionId,
                     "app_mode" to mode,
-                ),
+                ) + (if (mode in setOf("A", "B")) mapOf("side_type" to "${mode}_side") else emptyMap()),
                 userId = userId,
                 eventTime = eventTime,
                 dedupeKey = dedupeKey,
@@ -76,7 +80,7 @@ internal class BusinessEventQueue(
         try {
             val key = onceKey?.let { onceKey(userId, it) } ?: return
             synchronized(persistenceLock) {
-                val snapshot = synchronized(this) { addOnceKey(key); onceKeys.toList() }
+                val snapshot = synchronized(this) { addOnceKey(key); registrationKeys.toList()+onceKeys.toList() }
                 persist(snapshot)
             }
         } catch (_: Exception) { /* 统计存储不能改变支付结果。 */ }
@@ -87,7 +91,7 @@ internal class BusinessEventQueue(
         synchronized(persistenceLock) {
             val snapshot = synchronized(this) {
                 inFlightKeys -= key
-                if (accepted && addOnceKey(key)) onceKeys.toList() else null
+                if (accepted && addOnceKey(key)) registrationKeys.toList()+onceKeys.toList() else null
             }
             if (snapshot != null) persist(snapshot)
         }
@@ -103,6 +107,7 @@ internal class BusinessEventQueue(
     }
 
     private fun addOnceKey(key: String): Boolean {
+        if(key.startsWith("registration:"))return registrationKeys.add(key)
         if (!onceKeys.add(key)) return false
         if (onceKeys.size > dedupeLimit) {
             val iterator = onceKeys.iterator()

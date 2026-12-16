@@ -30,10 +30,12 @@ class WalletOrderRequestTest {
         val sessions = SessionCoordinator(MemoryStorage())
         sessions.saveLogin(AuthResponse("token", "refresh", "user"))
         val repository = WalletRepository(NetworkModule.walletApi(client, config, json), sessions, WalletConfiguration("diamond", "store", 20))
-        val order = repository.createOrder("coins", "store", sessions.current!!)
+        val order = repository.createOrder("coins", "store", sessions.current!!, mapOf("module_name" to "live", "room_id" to "room-42"))
         assertEquals("android", sent?.get("platform")?.jsonPrimitive?.content)
         assertEquals("coins", sent?.get("product_id")?.jsonPrimitive?.content)
         assertEquals("store", sent?.get("trigger")?.jsonPrimitive?.content)
+        assertEquals("room-42", sent?.get("trigger_context")?.jsonObject?.get("room_id")?.jsonPrimitive?.content)
+        assertEquals("live", sent?.get("trigger_context")?.jsonObject?.get("module_name")?.jsonPrimitive?.content)
         assertEquals("server-order", order.orderId)
     }
 }

@@ -10,6 +10,8 @@ internal fun <T> visibleRanking(items: List<T>, expanded: Boolean): List<T> = it
 internal class DramaPageController<T>(private val scope: CoroutineScope, private val identity: (T) -> String,
     private val onResult: (Map<String,Any>)->Unit = {},
     private val fetch: suspend (Int) -> DramaPage<T>) {
+    var hasSuccessfulResponse by mutableStateOf(false); private set
+    val readyForView:Boolean get()=hasSuccessfulResponse && !loading && !failed
     var items by mutableStateOf(emptyList<T>()); private set
     val tailIdentity: String get() = items.lastOrNull()?.let(identity).orEmpty()
     var loading by mutableStateOf(false); private set
@@ -46,6 +48,7 @@ internal class DramaPageController<T>(private val scope: CoroutineScope, private
                 val response=fetch(requested)
                 if(closed || version!=revision)return@launch
                 require(response.page==requested && response.pageSize>0 && response.total>=0)
+                hasSuccessfulResponse=true
                 items=((if(requested==1)emptyList() else items)+response.items).distinctBy(identity)
                 hasMore=response.hasMore && response.items.isNotEmpty(); nextPage=requested+1;failedPage=null
                 if(requested==1)refreshRevision++

@@ -17,15 +17,10 @@ class MixedHomeFeedControllerTest {
         c.start();yield()
         c.displayed("batch:0");yield()
         c.displayed("batch:0");yield()
-        assertEquals(1,events.count {it.first=="feed_item_expose"})
-        assertEquals(0,events.count {it.first=="feed_ack_result" && it.second["is_success"]==true})
+        assertTrue(events.isEmpty())
         c.retry();yield()
-        val ack=events.single {it.first=="feed_ack_result" && it.second["is_success"]==true}
-        assertEquals("feed_ack:batch:${fake.acks.first().third}:success",ack.third)
-        assertFalse(ack.second.containsKey("request_id"))
-        assertFalse(ack.second.containsKey("is_retry"))
         assertEquals(fake.acks.first().third,fake.acks.last().third)
-        assertTrue(events.filter {it.first=="feed_load_result" && it.second["is_success"]==true}.all { (it.second["request_id"] as String).matches(Regex("[0-9a-f]{64}")) })
+        assertTrue(events.isEmpty())
         c.close()
     }
 

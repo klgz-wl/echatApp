@@ -97,3 +97,81 @@ class LiveGiftRecoveryTest {
   assertEquals(raw,store.read("room:p:gift"))
  }
 }
+
+class LiveUpfrontRecoveryTest {
+ private class Events:yumo.achat.core.analytics.EventTracker {
+  var reject=false
+  val values=mutableListOf<Pair<String,Map<String,Any>>>()
+  private val keys=mutableSetOf<String>()
+  override fun track(name:String,parameters:Map<String,Any>,userId:String?,onceKey:String?){
+   if(reject)throw IllegalStateException("queue unavailable")
+   if(onceKey==null||keys.add(onceKey))values+=name to parameters
+  }
+ }
+ private fun session()=org.json.JSONObject().put("id","paid").put("status","active")
+  .put("minute_price",25).put("initial_minutes",3).put("server_time","2026-11-27T00:00:00Z")
+  .put("paid_until","2026-11-27T00:03:00Z").put("routine_assets",org.json.JSONArray())
+ private fun original(store:LiveOperationStore){
+  originalLivePrivateContext(store,"room:p",org.json.JSONObject().put("idempotency_key","original"),mapOf("source" to "home_feed","room_id" to "original-room","anchor_id" to "original-anchor","room_type" to "public"))
+  store.save("room:p:confirm",org.json.JSONObject().put("idempotency_key","original")
+   .put("visit_id","original-visit").put("quote_id","frozen").toString())
+  store.save("room:p:quote",org.json.JSONObject().put("quote_id","frozen")
+   .put("minute_price",25).put("initial_minutes",3).put("total",75).toString())
+ }
+ private fun gateway()=object:yumo.achat.core.live.LiveGateway {
+  override suspend fun request(method:String,path:String,body:org.json.JSONObject?):org.json.JSONObject=when {
+   path.endsWith("/intents")->org.json.JSONObject().put("intent_id","intent").put("status","completed")
+    .put("expires_at","2030-01-01T00:00:00Z").put("session",session()).put("balance_before",75).put("charged_amount",75).put("balance_after",0)
+   path.endsWith("/playback")->playbackAck("paid",0,false)
+   path.endsWith("/end")->org.json.JSONObject().put("status","ended")
+   else->org.json.JSONObject().put("id","paid").put("status","ended")
+  }
+ }
+ @Test fun completedOriginalRecoveryRecordsUpfrontBeforeDeletingConfirmation()=kotlinx.coroutines.runBlocking {
+  val store=MemoryLiveOperationStore();original(store);val events=Events()
+  recoverLiveOperations(gateway(),store,LiveAnalytics(events,{"original-owner"}))
+  val charge=events.values.single{it.first=="live_private_room_period_charge"}.second
+  assertEquals(0L,charge["minute_index"]);assertEquals(75L,charge["charge_coin"])
+  assertEquals("original-visit",charge["visit_id"]);assertEquals("paid",charge["live_session_id"])
+  assertEquals("home_feed",charge["source"]);assertEquals("original-room",charge["room_id"])
+  assertEquals(liveRequestId("${liveRequestId("original")}:paid:prepay"),charge["consume_id"])
+  assertEquals(0L,charge["balance_after"]);assertNull(store.read("room:p:confirm"))
+ }
+ @Test fun failedEmissionRetriesPersistedReceiptAfterClosureWithoutRepeatingDebit()=kotlinx.coroutines.runBlocking {
+  val store=MemoryLiveOperationStore();original(store);val events=Events().apply{reject=true}
+  val analytics=LiveAnalytics(events,{"original-owner"})
+  recoverLiveOperations(gateway(),store,analytics)
+  val receipt=LivePrivateAmountFacts.restore(store.read("room:p:amount:paid")!!,"paid")!!
+  val pending=receipt.pending().single();assertNull(store.read("room:p:session"))
+  events.reject=false
+  recoverLiveOperations(gateway(),store,analytics);recoverLiveOperations(gateway(),store,analytics)
+  val charge=events.values.single{it.first=="live_private_room_period_charge"}.second
+  assertEquals(pending["consume_id"],charge["consume_id"])
+  assertEquals("original-visit",charge["visit_id"])
+  assertTrue(LivePrivateAmountFacts.restore(store.read("room:p:amount:paid")!!,"paid")!!.pending().isEmpty())
+ }
+ @Test fun legacySessionOnlyRecoveryCannotSynthesizeDebit()=kotlinx.coroutines.runBlocking {
+  val store=MemoryLiveOperationStore();store.save("room:p:session","paid");val events=Events()
+  recoverLiveOperations(gateway(),store,LiveAnalytics(events,{"owner"}))
+  assertTrue(events.values.none{it.first=="live_private_room_period_charge"})
+ }
+ @Test fun cancellationRaceKeepsFrozenPrivateContextInCompletedDebit()=kotlinx.coroutines.runBlocking {
+  val store=MemoryLiveOperationStore();original(store);val events=Events();val base=gateway();var intents=0
+  val raced=object:yumo.achat.core.live.LiveGateway {
+   override suspend fun request(method:String,path:String,body:org.json.JSONObject?):org.json.JSONObject {
+    assertFalse(body?.has("analytics_context")==true)
+    if(path.endsWith("/intents") && intents++==0)return org.json.JSONObject().put("status","waiting_funds").put("intent_id","intent").put("expires_at","2030-01-01T00:00:00Z").put("shortfall",75)
+    if(path.endsWith("/cancel"))return org.json.JSONObject().put("status","completed")
+    return base.request(method,path,body)
+   }
+  }
+  recoverLiveOperations(raced,store,LiveAnalytics(events,{"original-owner"}))
+  val charge=events.values.single{it.first=="live_private_room_period_charge"}.second
+  assertEquals("home_feed",charge["source"]);assertEquals("original-room",charge["room_id"])
+  assertEquals("original-anchor",charge["anchor_id"])
+  assertNull(store.read("room:p:confirm-context"))
+  val persisted=LivePrivateAmountFacts.restore(store.read("room:p:amount:paid")!!,"paid")!!
+  assertEquals("home_feed",persisted.context["source"])
+ }
+
+}

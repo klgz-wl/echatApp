@@ -174,7 +174,7 @@ class PaymentRecoveryTest {
         engine.recharge(old.orderId); engine.recharge(old.orderId)
         assertEquals(current.key, engine.state.value.record!!.key)
         assertEquals(PaymentStage.SUCCESS, f.store.records.single { it.key == old.key }.stage)
-        assertEquals(1, f.tracker.events.count { it.name == "purchase_success" })
+        assertEquals(1, f.tracker.events.count { it.name == "coin_pay_result" && it.values["pay_result"] == "success" })
         assertEquals(2, f.orders)
     }
 

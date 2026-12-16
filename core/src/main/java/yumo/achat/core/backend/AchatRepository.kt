@@ -112,6 +112,9 @@ class AchatRepository(
     override suspend fun resolveDramaSubtitle(resolverUrl: String): ResolvedDramaPreview = withContext(Dispatchers.IO) {
         sessionManager.authenticated { client.resolveDramaSubtitle(it, resolverUrl) }
     }
+    override suspend fun unlockDramaEpisodeResult(dramaId: String, episodeId: String, confirmedAmount: Int, idempotencyKey: String): DramaUnlockResult = withContext(Dispatchers.IO) {
+        sessionManager.authenticated { client.unlockDramaEpisodeResult(it, dramaId, episodeId, confirmedAmount, idempotencyKey) }
+    }
     override suspend fun unlockDramaEpisode(dramaId: String, episodeId: String, confirmedAmount: Int, idempotencyKey: String): Unit = withContext(Dispatchers.IO) {
         sessionManager.authenticated { client.unlockDramaEpisode(it, dramaId, episodeId, confirmedAmount, idempotencyKey) }
     }
@@ -340,6 +343,26 @@ class AchatRepository(
                 resourceType = "generated",
             )
         }
+    }
+
+    suspend fun walletTransactionEvidence(pageSize: Int = 20, maxPages: Int = 10): WalletTransactionEvidence = withContext(Dispatchers.IO) {
+        require(pageSize in 1..100 && maxPages in 1..100)
+        val owner = sessionManager.session() ?: throw SignedOutException()
+        suspend fun checkOwner() {
+            val current = sessionManager.session()
+            if (current?.userId != owner.userId || current.epoch != owner.epoch)
+                throw CancellationException("Wallet owner changed")
+        }
+        yumo.achat.core.wallet.collectWalletTransactionEvidence(
+            owner.userId, owner.epoch, pageSize, maxPages,
+            checkOwner = { checkOwner() },
+            loadPage = { page, size ->
+                sessionManager.authenticatedCancellable { token ->
+                    checkOwner()
+                    client.walletTransactionPage(token, page, size)
+                }
+            },
+        )
     }
 
     suspend fun walletTransactions(page: Int = 1, pageSize: Int = 5): List<WalletTransaction> = withContext(Dispatchers.IO) {

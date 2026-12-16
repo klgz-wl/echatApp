@@ -31,6 +31,8 @@ fun interface PaymentOrderFactory {
     suspend fun productKind(productId: String, session: Session): PaymentProductKind = PaymentProductKind.Recharge
     suspend fun createBusiness(productId: String, requestId: String, trigger: String, session: Session): PaymentBusinessOrder =
         create(productId, requestId, session)
+    suspend fun createWithContext(productId: String, requestId: String, trigger: String, session: Session, context: Map<String, String>?): PaymentBusinessOrder =
+        createBusiness(productId, requestId, trigger, session)
 }
 data class PaymentClientEventDetails(
     val page: String = "recharge_paywall",
@@ -62,6 +64,46 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
         if (sessions.current?.epoch == session.epoch) failures.tryEmit(session.epoch)
     }
     private fun owner(session: Session) { if (sessions.current?.epoch != session.epoch) throw ServiceFailure.Superseded }
+    /** Wallet evidence enriches quantities only; backend status remains the fulfillment authority. */
+    suspend fun reconcileWalletQuantities(
+        rows: List<yumo.achat.core.backend.WalletTransaction>,
+        complete: Boolean,
+        expectedOwnerUserId:String? = null,
+        expectedOwnerEpoch:String? = null,
+    ) = lock.withLock {
+        if (!complete) return@withLock
+        val session = sessions.current ?: return@withLock
+        if(expectedOwnerUserId!=null && (session.userId!=expectedOwnerUserId || session.epoch!=expectedOwnerEpoch))return@withLock
+        load()
+        owner(session)
+        val updated = records.map { record ->
+            if (record.userId != session.userId || record.productType != "diamond" ||
+                record.originalCoinAmount != null || record.stage == PaymentStage.SUCCESS || record.orderId.isNullOrBlank()) record
+            else {
+                val match = yumo.achat.core.wallet.WalletTransactionReconciler.reconcile(
+                    rows,
+                    yumo.achat.core.wallet.WalletTransactionRequest(
+                        session.userId, "payment_order", record.orderId, "income", "purchase",
+                    ),
+                    complete = true,
+                )
+                // Negative or zero income is not evidence for a positive diamond purchase quantity.
+                if (match == null || match.transaction.amount <= 0) record
+                else record.copy(originalCoinAmount = match.transaction.amount.toLong())
+            }
+        }
+        if (updated != records) {
+            owner(session)
+            storage.write(updated)
+            records = updated
+            owner(session)
+            val visible = mutable.value.record
+            if (visible != null) updated.firstOrNull { it.key == visible.key }?.let {
+                mutable.value = mutable.value.copy(record = it)
+            }
+        }
+    }
+
     private fun safeError(failure: Exception, fallback: String) = if (failure is java.io.IOException) "network_error" else fallback
     private suspend fun load() {
         if (loaded) return
@@ -275,7 +317,7 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
     }
 
     suspend fun buy(productId: String, source: String, product: yumo.achat.core.wallet.CoinProduct? = null,
-        expectedEpoch:String? = sessions.current?.epoch) = guarded { session ->
+        expectedEpoch:String? = sessions.current?.epoch, triggerContext: Map<String, String>? = null) = guarded { session ->
         // Capture at the call boundary, before waiting for this engine's mutex.
         if(expectedEpoch==null || session.epoch!=expectedEpoch)return@guarded
         if (config.baseUrl.isBlank()) {
@@ -373,8 +415,9 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
         }
         val record = PaymentRecord(UUID.randomUUID().toString(), session.userId, productId, source,
             quotePrice = product?.displayPrice, quoteCurrency = product?.currency,
+            originalCoinAmount = product?.takeIf { it.id == productId && !it.subscription }?.orderCoinAmount,
             officialFallbackProductId = product?.googleProductId?.takeIf { it.isNotBlank() },
-            orderCreationSource = orders.creationSource, orderCreationTrigger = source, productType = "diamond")
+            orderCreationSource = orders.creationSource, orderCreationTrigger = source, productType = "diamond", orderTriggerContext = triggerContext?.toMap())
         save(record, session, false)
         create(record, session)
     }
@@ -393,7 +436,7 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
                 save(record, session, false)
             }
             val order = if (source == OrderCreationSource.Business) {
-                orders.createBusiness(record.productId, record.key, record.orderCreationTrigger ?: record.source, session)
+                orders.createWithContext(record.productId, record.key, record.orderCreationTrigger ?: record.source, session, record.orderTriggerContext)
             } else orders.create(record.productId, record.key, session)
             if (order.orderId.isBlank()) throw PaymentFailure.InvalidResponse
             record = record.copy(
@@ -531,7 +574,7 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             now + config.duration(record.initialized?.maxQuerySeconds) * 1000L, stage = PaymentStage.CHECKOUT)
         save(opened, session, true)
         val values = paymentValues(opened, "initiated", "checkout_open")
-        tracker.track("initiate_pay", values + paymentRechargeProperties(values, session.userId), session.userId)
+        tracker.spreadsheetPaymentStart(opened.productType == "membership", values, session.userId, opened.orderId ?: opened.key)
         event(opened, "page_opened")
     }
     suspend fun pageEvent(key: String, type: String, details: PaymentClientEventDetails? = null) = guarded { session ->
@@ -569,15 +612,12 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
         val visible = present && mutable.value.checkoutVisible
         if (present) mutable.value = PaymentViewState(session.epoch, record, visible, busy = closing)
         var next = record
+        var authoritativeStatus:String?=null
         try {
             val response = knownStatus ?: if (closing) repository.close(record.orderId!!, session) else repository.status(record.orderId!!, session)
             owner(session)
             if (response.orderId != record.orderId) throw PaymentFailure.InvalidResponse
-            if (!response.successful) tracker.spreadsheetPaymentResult(false,
-                if (response.status == "cancelled") "cancel" else if (response.terminalFailure) "fail" else "pending",
-                paymentValues(record, if (response.terminalFailure) "failed" else "pending", "backend_status") +
-                    if (response.terminalFailure) mapOf("error_code" to "payment_order_failed", "error_msg" to "payment_order_failed") else emptyMap(),
-                record.userId, record.orderId ?: record.key)
+            authoritativeStatus=response.status
             next = when {
                 response.successful -> record.copy(stage = PaymentStage.SUCCESS, error = null)
                 record.locallyReleased && response.status != "paid" -> record
@@ -605,7 +645,6 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
-            tracker.spreadsheetPaymentResult(false, "pending", paymentValues(record, "pending", "backend_status"), record.userId, record.orderId ?: record.key)
             owner(session)
             next = if (record.locallyReleased || record.stage == PaymentStage.AWAITING_FULFILLMENT) record
             else if ((failure as? PaymentFailure.Http)?.status == 403)
@@ -623,9 +662,16 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
         if (next.stage == PaymentStage.SUCCESS) {
             save(next, session, false, present)
             event(next, if (closing) "paid_on_close" else "paid_while_open")
-            tracker.purchaseSuccessOnIo(paymentValues(next, "success", "fulfilled"), next.userId,
-                next.orderId?.let { "payment:$it:fulfilled:purchase_success" })
+            tracker.spreadsheetPaymentResult(next.productType == "membership", "success", paymentValues(next, "success", "fulfilled"), next.userId, next.orderId ?: next.key)
             return next
+        }
+        if(next.orderId != null) {
+            val analyticsResult = when(next.stage) {
+                PaymentStage.FAILED -> if(authoritativeStatus=="cancelled")"cancel"else"fail"
+                PaymentStage.AWAITING_FULFILLMENT, PaymentStage.UNCERTAIN -> "pending"
+                else -> if(authoritativeStatus=="pending"&&(next.openedAt!=null||next.officialSdkLaunchAccepted))"pending"else null
+            }
+            analyticsResult?.let { tracker.spreadsheetPaymentResult(next.productType == "membership", it, paymentValues(next,it,"status"),next.userId,next.orderId!!) }
         }
         val awaiting = next.stage == PaymentStage.AWAITING_FULFILLMENT
         val timeout = next.thirdParty && next.unresolved && next.expired(clock.now())
@@ -777,10 +823,6 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
                 fulfilled=query(record,session,closing=false,publish=present).stage==PaymentStage.SUCCESS
                 return@guarded
             }
-            if (userCancelled && sdkLaunchAccepted) tracker.spreadsheetPaymentResult(false, "cancel",
-                paymentValues(record, "cancelled", "store_result"), record.userId, record.orderId ?: record.key)
-            else if (pendingStorePurchase || cancelledOrUnavailable || failed) tracker.spreadsheetPaymentResult(false, "pending",
-                paymentValues(record, "pending", "store_result"), record.userId, record.orderId ?: record.key)
             // Only an explicit Play cancellation releases this order's amount selection.
             // 不把 consume 完成当作已发币，继续等真实充值通知。
             val now = clock.now()
@@ -891,7 +933,8 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
     private fun paymentValues(record: PaymentRecord, status: String, stage: String, reason: String? = null): Map<String, Any> =
         paymentProperties(status, record.initialized?.channelCode ?: "unknown", "SERVICE", record.source, record.productId,
             record.orderId, stage, reason) + paymentPriceProperties(record.quotePrice, record.quoteCurrency, record.quoteSource) +
-            mapOf("af_content_id" to (record.initialized?.sdkParams?.productId?.takeIf { it.isNotBlank() } ?: record.productId))
+            mapOf("af_content_id" to (record.initialized?.sdkParams?.productId?.takeIf { it.isNotBlank() } ?: record.productId)) +
+            (record.fulfilledCoinAmount?.takeIf { status == "success" }?.let { mapOf("coin_amount" to it) } ?: emptyMap())
     suspend fun shown(key: String) = guarded { session ->
         val record = current(key, session) ?: return@guarded
         if (record.stage == PaymentStage.SUCCESS && record.successShownAt == null) {

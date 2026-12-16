@@ -27,7 +27,17 @@ import retrofit2.http.*
     val refunded: Boolean = false, @SerialName("refund_amount") val refundAmount: Long? = null,
     @SerialName("error_code") val errorCode: String? = null, @SerialName("error_message") val errorMessage: String? = null,
     val resource: VisualResult? = null, @SerialName("created_at") val createdAt: String,
-    @SerialName("started_at") val startedAt: String? = null, @SerialName("completed_at") val completedAt: String? = null)
+    @SerialName("started_at") val startedAt: String? = null, @SerialName("completed_at") val completedAt: String? = null,
+    @SerialName("balance_before") val balanceBefore: kotlinx.serialization.json.JsonElement? = null,
+    @SerialName("charged_amount") val chargedAmount: kotlinx.serialization.json.JsonElement? = null,
+    @SerialName("balance_after") val balanceAfter: kotlinx.serialization.json.JsonElement? = null) {
+    val debitSnapshot: yumo.achat.core.wallet.WalletDebitSnapshot?
+        get() {
+            fun integer(value: kotlinx.serialization.json.JsonElement?): Long? =
+                (value as? kotlinx.serialization.json.JsonPrimitive)?.takeUnless { it.isString }?.content?.toLongOrNull()
+            return yumo.achat.core.wallet.WalletDebitSnapshot.fromFields(integer(balanceBefore), integer(chargedAmount), integer(balanceAfter))
+        }
+}
 @Serializable data class VisualResource(val id: String, @SerialName("task_id") val taskId: String, val modality: String,
     @SerialName("template_id") val templateId: String, @SerialName("template_name") val templateName: String,
     val url: String, @SerialName("thumbnail_url") val thumbnailUrl: String? = null,

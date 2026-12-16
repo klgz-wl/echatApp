@@ -43,7 +43,11 @@ import javax.inject.Singleton
     val officialSdkLaunchAccepted:Boolean = false,
     val officialUserCancelled:Boolean = false,
     val selectionReleased:Boolean = false,
+    val originalCoinAmount: Long? = null,
+    val orderTriggerContext: Map<String, String>? = null,
+
 ) {
+    val fulfilledCoinAmount: Long? get() = originalCoinAmount?.takeIf { stage == PaymentStage.SUCCESS && it >= 0 && productType != "membership" }
     val thirdParty get() = initialized?.channelType == "third_party"
     val orderCreationUnknown get() = stage == PaymentStage.UNCERTAIN && orderId == null
     val initializationFailed get() = stage == PaymentStage.INITIALIZING && initialized == null && error != null

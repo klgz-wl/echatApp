@@ -144,6 +144,11 @@ object AchatBackendParsers {
             refreshToken = data.getString("refresh_token").takeIf(String::isNotBlank) ?: error("Missing refresh token"),
             sessionId = data.optNullableString("session_id") ?: "",
             isAnonymous = data.optBoolean("is_anonymous", true),
+            isNewUser = if (!data.has("is_new_user") || data.isNull("is_new_user")) null
+                else data.get("is_new_user").let { value ->
+                    require(value is Boolean) { "Invalid is_new_user" }
+                    value
+                },
         )
     }
 
@@ -263,6 +268,12 @@ object AchatBackendParsers {
 
     fun parseVisualResources(json: String): List<VisualResource> = parseVisualResourcePage(json).items
 
+    fun parseWalletTransactionPage(json: String): WalletTransactionPage {
+        val data = dataObject(json)
+        val valid = data.optJSONArray("transactions") != null || data.optJSONArray("items") != null
+        return WalletTransactionPage(if (valid) parseWalletTransactions(json) else emptyList(), valid)
+    }
+
     fun parseWalletTransactions(json: String): List<WalletTransaction> {
         val data = dataObject(json)
         val items = data.optJSONArray("transactions") ?: data.optJSONArray("items") ?: return emptyList()
@@ -273,11 +284,16 @@ object AchatBackendParsers {
                     WalletTransaction(
                         id = item.getString("id"),
                         type = item.optNullableString("type") ?: "",
-                        amount = item.optInt("amount", 0),
+                        amount = item.walletExactInt("amount") ?: 0,
+                        hasAmount = item.walletExactInt("amount") != null,
                         description = item.optNullableString("description"),
                         category = item.optNullableString("category"),
                         createdAt = item.optNullableString("created_at") ?: "",
-                        balanceAfter = item.optNullableInt("balance_after"),
+                        balanceAfter = item.walletExactInt("balance_after"),
+                        balanceBefore = item.walletExactInt("balance_before"),
+                        subCategory = item.optNullableString("sub_category"),
+                        userId = item.optNullableString("user_id"),
+                        appId = item.optNullableString("app_id"),
                         relatedId = item.optNullableString("related_id"),
                         relatedType = item.optNullableString("related_type"),
                     ),
@@ -311,11 +327,15 @@ object AchatBackendParsers {
             modality = data.optNullableString("modality") ?: "",
             quality = data.optNullableString("quality") ?: "",
             templateId = data.optNullableString("template_id") ?: "",
-            diamondCost = data.optInt("diamond_cost", 0),
+            diamondCost = data.get("diamond_cost").let { value ->
+                require(value is Number && value.toDouble() == value.toInt().toDouble() && value.toInt() >= 0) { "Invalid diamond_cost" }
+                value.toInt()
+            },
             estimatedPollIntervalSeconds = data.optNullableInt("estimated_poll_interval_seconds"),
             refunded = data.optBoolean("refunded", false),
             errorMessage = data.optNullableString("error_message"),
             resource = data.optJSONObject("resource")?.let(::parseTaskResourceObject),
+            debitSnapshot = yumo.achat.core.wallet.WalletDebitSnapshot.fromJson(data),
         )
     }
 
@@ -402,3 +422,15 @@ private fun JSONObject.optNullableString(name: String): String? =
 
 private fun JSONObject.optNullableInt(name: String): Int? =
     if (has(name) && !isNull(name)) optInt(name) else null
+
+// Wallet facts must be integral JSON numbers within the model's actual range.
+private fun JSONObject.walletExactInt(name: String): Int? {
+    val raw = opt(name) as? Number ?: return null
+    return try {
+        raw.toString().toBigDecimal().intValueExact()
+    } catch (_: ArithmeticException) {
+        null
+    } catch (_: NumberFormatException) {
+        null
+    }
+}

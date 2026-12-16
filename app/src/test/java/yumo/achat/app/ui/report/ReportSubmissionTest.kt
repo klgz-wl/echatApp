@@ -13,14 +13,16 @@ import org.junit.Test
 
 class ReportSubmissionTest {
     @Test
-    fun `local repository waits between one and two seconds before success`() = runBlocking {
+    fun `local placeholder cannot claim server report success`() = runBlocking {
         val waits = mutableListOf<Long>()
         val repository = LocalMediaReportRepository(
             durationMillis = { 1_500L },
             wait = { waits += it },
         )
 
-        repository.submit(MediaReport("template-1"))
+        val controller=ReportSubmissionController(repository)
+        assertFalse(controller.submit(MediaReport("template-1")))
+        assertEquals(ReportSubmissionState.Failure,controller.state.value)
 
         assertEquals(listOf(1_500L), waits)
     }

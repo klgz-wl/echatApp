@@ -8,6 +8,28 @@ import kotlinx.coroutines.runBlocking
 import yumo.achat.core.backend.VisualGenerationTask
 
 class GenerationBalanceTest {
+    @Test fun `pre recharge snapshots cannot restore known stale wallet before or after refreshed response`() {
+        val oldRevision=7L
+        val confirmedRechargeRevision=8L
+        val unknown=AchatBackendUiState(diamondBalance=4,diamondBalanceKnown=false)
+        val rejectedBeforeRefresh=applyCurrencyBalanceSnapshotIfCurrent(oldRevision,confirmedRechargeRevision,unknown,TopUpUiState(diamondBalance=4),4)
+        assertFalse(rejectedBeforeRefresh.backendState.diamondBalanceKnown)
+        org.junit.Assert.assertNull(rejectedBeforeRefresh.backendState.liveAvailableBalance())
+        val fresh=applyCurrencyBalanceSnapshotIfCurrent(9,9,unknown,TopUpUiState(diamondBalance=4),104)
+        assertEquals(104L,fresh.backendState.liveAvailableBalance())
+        val rejectedAfterRefresh=applyCurrencyBalanceSnapshotIfCurrent(oldRevision,9,fresh.backendState,fresh.topUpState,4,balanceKnown=false)
+        assertEquals(104L,rejectedAfterRefresh.backendState.liveAvailableBalance())
+        assertEquals(104,rejectedAfterRefresh.topUpState.diamondBalance)
+    }
+
+    @Test fun `generation debit revision prevents old catalog balance undoing charge`() {
+        val afterCharge=AchatBackendUiState(diamondBalance=91,diamondBalanceKnown=true)
+        val oldCatalog=applyCurrencyBalanceSnapshotIfCurrent(3,4,afterCharge,TopUpUiState(diamondBalance=100),100,balanceKnown=false)
+        assertEquals(91,oldCatalog.backendState.diamondBalance)
+        assertEquals(91L,oldCatalog.backendState.liveAvailableBalance())
+        assertEquals(91,oldCatalog.topUpState.diamondBalance)
+    }
+
     @Test
     fun `live precheck requires a successful balance snapshot even after loading completes`() {
         assertEquals(null, AchatBackendUiState(isLoading = false).liveAvailableBalance())

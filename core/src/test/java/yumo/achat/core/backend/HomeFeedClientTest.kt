@@ -76,7 +76,7 @@ class HomeFeedClientTest {
         var body = ""
         http.createContext("/api/v1/visual-generation/video/tasks") { e ->
             body = e.requestBody.bufferedReader().readText()
-            val bytes = """{"code":0,"data":{"task_id":"task-1","status":"queued"}}""".toByteArray()
+            val bytes = """{"code":0,"data":{"task_id":"task-1","diamond_cost":0,"status":"queued"}}""".toByteArray()
             e.sendResponseHeaders(200,bytes.size.toLong()); e.responseBody.use { it.write(bytes) }
         }
         val context = HomeCatalogContext("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", 4)

@@ -9,6 +9,7 @@ internal object HomeFeedParsers {
         return java.math.BigDecimal(value.toString()).intValueExact().also { require(it >= 0) }
     }
     private fun JSONObject.nullableInt(key: String): Int? = if (isNull(key) || !has(key)) null else nonNegativeInt(key)
+    private fun JSONObject.nullableBoolean(key: String): Boolean? = if (!has(key) || isNull(key)) null else get(key).let { require(it is Boolean); it }
     fun batch(data: JSONObject): HomeFeedBatch {
         val items = data.getJSONArray("items")
         val batchId = data.getString("batch_id").also { require(it.isNotBlank()) }
@@ -50,7 +51,7 @@ internal object HomeFeedParsers {
             if (tags == null) emptyList() else List(tags.length()) { tags.getString(it) },
             List(episodes.length()) { index ->
                 val e = episodes.getJSONObject(index)
-                ShortDramaEpisode(e.optString("episode_id").takeIf { it.isNotBlank() } ?: e.getString("id"), e.getInt("episode_number"), e.optString("title"), e.nullableInt("amount"), e.optBoolean("vip"), e.optBoolean("can_play"), e.optString("access_reason"))
+                ShortDramaEpisode(e.optString("episode_id").takeIf { it.isNotBlank() } ?: e.getString("id"), e.getInt("episode_number"), e.optString("title"), e.nullableInt("amount"), e.optBoolean("vip"), e.optBoolean("can_play"), e.optString("access_reason"), e.nullableBoolean("is_free"), e.nullableBoolean("is_unlocked"), if (e.has("currency") && !e.isNull("currency")) e.getString("currency") else null, e.nullableInt("duration_seconds"))
             }, data.optInt("episode_count", episodes.length()), data.optString("description"))
     }
     fun <T> page(data: JSONObject, parse: (JSONObject) -> T): DramaPage<T> {
@@ -72,7 +73,8 @@ internal object HomeFeedParsers {
         val items = d.getJSONArray("items")
         return List(items.length()) { i -> val a = items.getJSONObject(i)
             ShortDramaAd(a.getString("ad_id"), a.getString("drama_id"), a.optString("title"), a.optString("copy"),
-                a.optString("description"), a.optString("button_text"), a.optString("button_action")) }
+                a.optString("description"), a.optString("button_text"), a.optString("button_action"),
+                shortDramaBannerType(a.opt("banner_type") as? String)) }
     }
 
 }

@@ -58,6 +58,7 @@ class InstallationPreferences(
         val ATTRIBUTION = stringPreferencesKey("appsflyer_install_attribution")
         val DEVICE = stringPreferencesKey("device_id")
         val SESSION = stringPreferencesKey("auth_session")
+        val REGISTRATION_RECEIPTS = stringPreferencesKey("auth_registration_receipts_v1")
         val PAYMENT_EPOCH = stringPreferencesKey("core_payment_epoch")
         val PAYMENT_USER = stringPreferencesKey("core_payment_user")
         val PAYMENT_REVISION = longPreferencesKey("core_payment_revision")

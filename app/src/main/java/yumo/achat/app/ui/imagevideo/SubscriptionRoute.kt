@@ -26,22 +26,20 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
     val payment by viewModel.purchases.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val analytics = remember(context) { yumo.achat.app.analytics.AchatAnalyticsRuntime.get(context.applicationContext) }
-    val analyticsOwner = remember(repository) { analytics.currentUserId() }
+    val owner = remember(repository) { analytics.currentUserId() }
     val enteredAt = remember(repository, trigger) { android.os.SystemClock.elapsedRealtime() }
-    val entryFulfilledOrder = remember(repository, trigger) { payment.fulfilledOrderId }
-    fun telemetry(name: String, fields: Map<String, Any> = emptyMap(), key: String? = null) {
-        if (analytics.currentUserId() != analyticsOwner) return
-        runCatching { analytics.track(name, mapOf("source" to trigger, "page_name" to "subscribe", "page_variant" to "normal", "pay_type" to "subscription") + analyticsContext + fields, analyticsOwner, key) }
+    val entryOrder = remember(repository, trigger) { payment.fulfilledOrderId }
+    var viewReported by remember(repository, trigger) { mutableStateOf(false) }
+    fun event(name:String,fields:Map<String,Any> = emptyMap(),key:String?=null) {
+        if (owner != analytics.currentUserId()) return
+        runCatching { analytics.track(name,analyticsContext+mapOf("source" to trigger,"page_name" to "subscribe","page_variant" to "normal")+fields,owner,key) }
     }
-    fun leaveSubscription() {
-        if (payment.stage == SubscriptionPurchaseStage.Success && payment.fulfilledOrderId != null && payment.fulfilledOrderId != entryFulfilledOrder) {
-            onBack()
-            telemetry("subscribe_success_back", mapOf("order_id" to payment.fulfilledOrderId!!, "source" to "subscribe_success_back"), "subscribe:return:${payment.fulfilledOrderId}")
-            return
-        } else if (payment.stage !in setOf(SubscriptionPurchaseStage.Pending, SubscriptionPurchaseStage.AwaitingFulfillment, SubscriptionPurchaseStage.Purchasing)) {
-            telemetry("subscribe_back_cancel")
-        }
+    fun leave() {
+        val order=payment.fulfilledOrderId
+        val success=payment.stage==SubscriptionPurchaseStage.Success && order!=null && order!=entryOrder
+        if(!success && payment.stage !in setOf(SubscriptionPurchaseStage.Pending,SubscriptionPurchaseStage.Purchasing,SubscriptionPurchaseStage.AwaitingFulfillment)) event("subscribe_back_cancel")
         onBack()
+        if(success)event("subscribe_success_back",mapOf("source" to "subscribe_success_back","order_id" to order!!),"subscription:return:$order")
     }
     val resources = LocalResources.current
     val locale = LocalConfiguration.current.locales[0]
@@ -52,7 +50,7 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
     var revision by remember { mutableIntStateOf(0) }
     var planToast by remember { mutableStateOf<Toast?>(null) }
     DisposableEffect(Unit) { onDispose { planToast?.cancel() } }
-    BackHandler(onBack = ::leaveSubscription)
+    BackHandler(onBack = ::leave)
     DisposableEffect(lifecycle, viewModel) {
         var paused = false
         val observer = LifecycleEventObserver { _, event ->
@@ -65,15 +63,6 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(loading, error, products, repository, trigger) {
-        if (!loading && error == null && products.isNotEmpty()) {
-          lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            withFrameNanos { }
-            telemetry("subscribe_view", mapOf("load_duration" to (android.os.SystemClock.elapsedRealtime() - enteredAt).coerceAtLeast(0)))
-            kotlinx.coroutines.awaitCancellation()
-          }
-        }
     }
     LaunchedEffect(repository, revision) {
         loading = true
@@ -138,7 +127,7 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         val offer = if (product != null && playProduct != null) subscriptionOfferForProduct(playProduct, product.value) else null
         val activity = context as? Activity
         if (product != null && offer != null && activity != null) {
-            viewModel.buy(activity, product.id, product.officialProductId, offer.pricingPhases.single().billingPeriod, trigger, isVip)
+            viewModel.buy(activity, product.id, product.officialProductId, offer.pricingPhases.single().billingPeriod, trigger, isVip, orderTriggerContext(trigger, subscription = true, details = analyticsContext))
         } else {
             val messageRes = if (product == null || offer == null) R.string.subscription_play_plan_unavailable
                 else R.string.subscription_purchase_retry_error
@@ -146,7 +135,17 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
             planToast = Toast.makeText(context, resources.getString(messageRes), Toast.LENGTH_SHORT).also { it.show() }
         }
     }
-    SubscriptionScreen(plans, loading, error, onRetry = { revision++ }, onBack = ::leaveSubscription,
+    LaunchedEffect(loading,error,products,lifecycle) {
+        if(!loading && error==null && products.isNotEmpty()) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            withFrameNanos { }
+            if(!viewReported) {
+                event("subscribe_view",mapOf("load_duration" to (android.os.SystemClock.elapsedRealtime()-enteredAt).coerceAtLeast(0)))
+                viewReported=true
+            }
+            kotlinx.coroutines.awaitCancellation()
+        }
+    }
+    SubscriptionScreen(plans, loading, error, onRetry = { revision++ }, onBack = ::leave,
         purchaseBusy = busy,
         planSelectionEnabled = payment.stage != SubscriptionPurchaseStage.Purchasing,
         purchaseMessage = message,
@@ -154,13 +153,11 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         templateEntry = templateEntry,
         onPlanSelected = { id ->
             planToast?.cancel(); planToast = null
-            products.firstOrNull { it.id == id }?.let { product ->
-                val play = payment.products.firstOrNull { it.id == product.officialProductId }
-                val quote = play?.let { subscriptionOfferForProduct(it, product.value)?.pricingPhases?.singleOrNull() }
-                telemetry("subscribe_package_click", mapOf("package_id" to id,
-                    "package_name" to (plans.firstOrNull { it.id == id }?.title ?: id),
-                    "price" to (quote?.priceAmountMicros?.toDouble()?.div(1_000_000) ?: product.price.toDouble()),
-                    "currency" to (play?.currencyCode ?: product.currency)))
+            products.firstOrNull { it.id==id }?.let { product ->
+                val play=payment.products.firstOrNull { it.id==product.officialProductId }
+                val phase=play?.let { subscriptionOfferForProduct(it,product.value)?.pricingPhases?.singleOrNull() }
+                event("subscribe_package_click",mapOf("package_id" to id,"package_name" to (plans.firstOrNull{it.id==id}?.title ?: id),
+                    "price" to (phase?.priceAmountMicros?.toDouble()?.div(1_000_000) ?: product.price.toDouble()),"currency" to (play?.currencyCode ?: product.currency),"pay_type" to "subscription"))
             }
         },
         onCheckPurchase = viewModel::restore,

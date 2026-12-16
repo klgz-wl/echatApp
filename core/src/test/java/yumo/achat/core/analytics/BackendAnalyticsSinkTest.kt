@@ -69,9 +69,9 @@ class BackendAnalyticsSinkTest {
             sink.initialize()
             sink.identify("user-original")
             val tracker = RecordingTracker()
-            tracker.purchaseSuccess(paymentProperties("success", "google_play", "LEGACY", "home", "package", "order-test",
-                "play_consumed", amount = 2.99, currency = "USD") + mapOf("af_content_id" to "sku-test"), "user-original")
-            sink.event("purchase_success", tracker.events.last().values + ("event_time" to 1700000000123L))
+            tracker.spreadsheetPaymentResult(false,"success",paymentProperties("success", "google_play", "LEGACY", "home", "package", "order-test",
+                "play_consumed", amount = 2.99, currency = "USD") + mapOf("af_content_id" to "sku-test"), "user-original","order-test")
+            sink.event("coin_pay_result", tracker.events.last().values + ("event_time" to 1700000000123L))
             val body = withTimeout(5000) { received.await() }
             val response = withTimeout(5000) { completed.await() }
             assertTrue(response.isSuccessful)
@@ -79,7 +79,7 @@ class BackendAnalyticsSinkTest {
             assertNull(response.body()!!.data)
             assertEquals(setOf("device_id", "event_type", "event_time", "user_id", "package_name", "app_version", "platform", "parameters", "gaid"), body.keys)
             assertEquals("12345678-1234-4234-8234-123456789abc", body.getValue("gaid").jsonPrimitive.content)
-            assertEquals("z_purchase_success", body.getValue("event_type").jsonPrimitive.content)
+            assertEquals("z_coin_pay_result", body.getValue("event_type").jsonPrimitive.content)
             assertEquals(1700000000123L, body.getValue("event_time").jsonPrimitive.long)
             assertEquals("device-test", body.getValue("device_id").jsonPrimitive.content)
             assertEquals("user-original", body.getValue("user_id").jsonPrimitive.content)
@@ -88,12 +88,10 @@ class BackendAnalyticsSinkTest {
             assertEquals("android", body.getValue("platform").jsonPrimitive.content)
             val parameters = body.getValue("parameters").jsonObject
             assertTrue(parameters.values.all { it.jsonPrimitive.isString })
-            assertEquals("true", parameters.getValue("af_success").jsonPrimitive.content)
-            assertEquals("2.99", parameters.getValue("af_price").jsonPrimitive.content)
-            assertEquals("2.99", parameters.getValue("af_revenue").jsonPrimitive.content)
-            assertEquals("USD", parameters.getValue("af_currency").jsonPrimitive.content)
-            assertEquals("order-test", parameters.getValue("af_order_id").jsonPrimitive.content)
-            assertEquals("sku-test", parameters.getValue("af_content_id").jsonPrimitive.content)
+            assertEquals("success", parameters.getValue("pay_result").jsonPrimitive.content)
+            assertEquals("2.99", parameters.getValue("price").jsonPrimitive.content)
+            assertEquals("USD", parameters.getValue("currency").jsonPrimitive.content)
+            assertEquals("order-test", parameters.getValue("order_id").jsonPrimitive.content)
             assertFalse(parameters.containsKey("amount"))
         } finally {
             scope.cancel()

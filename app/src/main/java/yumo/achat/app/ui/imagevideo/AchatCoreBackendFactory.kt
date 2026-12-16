@@ -29,16 +29,6 @@ internal fun createAchatRepository(context: Context): AchatRepository {
         },
         onLoginResult = { success, reason, userId ->
             if (userId != null) analytics.identify(userId)
-            analytics.track(
-                name = "silent_login",
-                parameters = buildMap {
-                    put("is_success", success)
-                    put("device_model", android.os.Build.MODEL.orEmpty())
-                    put("os_version", android.os.Build.VERSION.RELEASE.orEmpty())
-                    reason?.let { put("fail_reason", it) }
-                },
-                userId = userId,
-            )
         },
     )
 }

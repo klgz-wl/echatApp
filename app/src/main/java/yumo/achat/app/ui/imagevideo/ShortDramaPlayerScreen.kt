@@ -90,62 +90,24 @@ internal fun ShortDramaPlayerScreen(controller: ShortDramaPlaybackController, on
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val eventProperties = buildMap<String, Any> {
         put("page", "short_drama_player")
+        controller.episode?.let { putAll(dramaEpisodeRights(it)) }
         controller.detail?.dramaId?.let { put("drama_id", it) }
         controller.episode?.episodeId?.let { put("episode_id", it) }
-        controller.episode?.let { put("episode_right_type", dramaEpisodeRightType(it)) }
     }
-    val visiblePageSession = remember(controller) { DramaVisiblePageSession() }
-    DisposableEffect(controller, lifecycle, analytics) {
-        fun leave(reason: String) {
-            val duration = visiblePageSession.leave(android.os.SystemClock.elapsedRealtime()) ?: return
-            analytics.event("short_player_leave", buildMap<String,Any> {
-                controller.detail?.dramaId?.let {put("drama_id",it)}
-                controller.episode?.episodeId?.let {put("episode_id",it)}
-                put("play_position",controller.positionMs / 1000.0)
-                put("stay_duration",duration)
-                put("end_reason",reason)
-            })
-        }
-        val observer = LifecycleEventObserver { _, event ->
-            when(event) {
-                Lifecycle.Event.ON_RESUME -> visiblePageSession.resume(android.os.SystemClock.elapsedRealtime())
-                Lifecycle.Event.ON_PAUSE -> leave("app_background")
-                else -> Unit
-            }
+    val latestEventProperties by rememberUpdatedState(eventProperties)
+    var foregroundMs by remember(controller) { mutableLongStateOf(0L) }
+    DisposableEffect(controller,lifecycle) {
+        var since: Long? = if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) android.os.SystemClock.elapsedRealtime() else null
+        fun stop() { since?.let { foregroundMs += (android.os.SystemClock.elapsedRealtime()-it).coerceAtLeast(0) }; since=null }
+        val observer=LifecycleEventObserver { _, _ ->
+            if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) { if(since==null)since=android.os.SystemClock.elapsedRealtime() } else stop()
         }
         lifecycle.addObserver(observer)
-        if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) visiblePageSession.resume(android.os.SystemClock.elapsedRealtime())
-        onDispose {
-            lifecycle.removeObserver(observer)
-            leave("page_exit")
-        }
-    }
-    LaunchedEffect(controller.episode?.episodeId,controller.action,controller.loading) {
-        if(!controller.loading && controller.action == DramaPlaybackAction.VipRequired)
-            analytics.event("short_next_ep_check_vip",eventProperties + mapOf("next_episode_id" to controller.episode?.episodeId.orEmpty(),"check_result" to "reject","source" to "short_vip_limit"))
-    }
-    val reportedUnlocks = remember(controller) { mutableSetOf<String>() }
-    LaunchedEffect(controller, controller.detail?.dramaId, lifecycle) {
-        if (controller.detail == null) return@LaunchedEffect
-        var emitted = false
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (!emitted) { withFrameNanos { }; analytics.event("short_drama_detail_expose", eventProperties); emitted = true }
-            kotlinx.coroutines.awaitCancellation()
-        }
-    }
-    LaunchedEffect(controller, controller.episode?.episodeId, controller.action, controller.loading, lifecycle) {
-        if (!controller.loading && controller.action in setOf(DramaPlaybackAction.UnlockRequired, DramaPlaybackAction.TopUpRequired)) {
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                controller.episode?.episodeId?.let { id ->
-                    if (reportedUnlocks.add(id)) analytics.event("short_drama_unlock_expose", eventProperties + mapOf("price" to (controller.episode?.amount ?: 0)))
-                }
-                kotlinx.coroutines.awaitCancellation()
-            }
-        }
+        onDispose { stop(); lifecycle.removeObserver(observer); analytics.event("short_player_leave",latestEventProperties + mapOf("play_position" to controller.positionMs/1000.0,"stay_duration" to foregroundMs)) }
     }
     fun commerceContext() { analytics.dramaId = controller.detail?.dramaId; analytics.episodeId = controller.episode?.episodeId }
-    val subscribe = { commerceContext(); analytics.event("short_redirect_subscribe", eventProperties + mapOf("next_episode_id" to controller.episode?.episodeId.orEmpty(), "source" to "short_vip_limit")); onSubscription() }
-    val topUp = { commerceContext(); analytics.event("short_redirect_coin_shop", eventProperties + mapOf("next_episode_id" to controller.episode?.episodeId.orEmpty(), "source" to "short_coin_limit")); onTopUp() }
+    val subscribe = { commerceContext(); analytics.event("short_redirect_subscribe",eventProperties + mapOf("next_episode_id" to controller.episode?.episodeId.orEmpty(),"source" to "short_vip_limit")); onSubscription() }
+    val topUp = { commerceContext(); analytics.event("short_redirect_coin_shop",eventProperties + mapOf("next_episode_id" to controller.episode?.episodeId.orEmpty(),"source" to "short_coin_limit")); onTopUp() }
     BackHandler(onBack = onBack)
     var episodesOpen by remember { mutableStateOf(false) }
     var commentsOpen by remember { mutableStateOf(false) }
@@ -170,7 +132,8 @@ internal fun ShortDramaPlayerScreen(controller: ShortDramaPlaybackController, on
     val episode = controller.episode
     var localComments by rememberSaveable(controller) { mutableStateOf(arrayListOf<String>()) }
     var commentDraft by rememberSaveable(controller) { mutableStateOf("") }
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    val pageExposure=remember(controller) { DramaExposureGate() }
+    Box(Modifier.fillMaxSize().background(Color.Black).dramaExposure(pageExposure,"player","short_player_view",eventProperties,enabled=controller.detail!=null && !controller.loading)) {
         if (!controller.loading && !subtitleWarning && (controller.action != DramaPlaybackAction.None || controller.errorCode != null)) {
             AsyncImage(detail?.posterUrl, detail?.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
@@ -182,7 +145,6 @@ internal fun ShortDramaPlayerScreen(controller: ShortDramaPlaybackController, on
         if (vipGate) DramaVipGate(subscribe)
         else if (paidGate) DramaPaidEpisodeGate(detail,requireNotNull(episode),controller.errorCode=="PRICE_CHANGED",
             onWatch={
-                analytics.event("short_drama_unlock_click", eventProperties + mapOf("price" to (episode?.amount ?: 0), "balance" to balance))
                 commerceContext(); if(controller.watchPaidEpisode(balance))topUp()
             },onClose=onBack)
         else Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(20.dp)) {
@@ -197,7 +159,7 @@ internal fun ShortDramaPlayerScreen(controller: ShortDramaPlaybackController, on
                 Spacer(Modifier.width(8.dp))
                 DramaGlassIcon(R.drawable.ic_drama_speed, stringResource(R.string.drama_speed), { speedOpen = true })
                 Spacer(Modifier.width(8.dp))
-                DramaAudioButton(controller.muted) { analytics.event("short_player_audio_toggle",eventProperties + mapOf("audio_status" to if(controller.muted) "on" else "off")); controller.setMuted(!controller.muted) }
+                DramaAudioButton(controller.muted) { analytics.event("short_player_audio_toggle",eventProperties + mapOf("audio_status" to if(controller.muted)"on" else "off")); controller.setMuted(!controller.muted) }
                 Spacer(Modifier.width(8.dp))
                 DramaSubtitleButton(subtitlesOpen || controller.selectedSubtitleId != null,
                     controller.grant?.subtitles?.firstOrNull {it.trackId==controller.selectedSubtitleId}?.displayName
@@ -251,7 +213,7 @@ internal fun ShortDramaPlayerScreen(controller: ShortDramaPlaybackController, on
                 }
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xB20F172A))
-                    .border(1.dp, Color.White.copy(alpha = .15f), RoundedCornerShape(12.dp)).clickable { analytics.event("short_player_ep_btn_click", eventProperties + mapOf("source" to "short_player_episode")); episodesOpen = true }.padding(9.dp),
+                    .border(1.dp, Color.White.copy(alpha = .15f), RoundedCornerShape(12.dp)).clickable { analytics.event("short_player_ep_btn_click",eventProperties + mapOf("source" to "short_player_episode")); episodesOpen = true }.padding(9.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(painterResource(R.drawable.ic_drama_episodes), null, tint = AchatCyan, modifier = Modifier.size(20.dp))
                     Text(stringResource(R.string.drama_episodes), color = Color(0xFFE2E8F0), fontSize = 11.sp)
@@ -301,19 +263,11 @@ internal fun ShortDramaPlayerScreen(controller: ShortDramaPlaybackController, on
             }, enabled = offer.amount != null && !controller.loading) { Text(stringResource(R.string.drama_confirm)) } },
             dismissButton = { TextButton(onClick = { unlockOffer = null }) { Text(stringResource(R.string.drama_cancel)) } })
     }
-    LaunchedEffect(episodesOpen) { if(episodesOpen) { withFrameNanos { }; analytics.event("short_episode_select_view",eventProperties + mapOf("source" to "short_player_episode")) } }
+    LaunchedEffect(episodesOpen) { if(episodesOpen) analytics.event("short_episode_select_view",eventProperties + mapOf("source" to "short_player_episode")) }
     if (episodesOpen) DramaEpisodesSheet(detail,episode?.episodeId,
         playing=controller.playing && controller.media!=null,
         onSelect={id ->
-            detail?.episodes?.firstOrNull {it.episodeId==id}?.let { analytics.event("short_episode_item_click",eventProperties + mapOf("episode_id" to id,"episode_right_type" to dramaEpisodeRightType(it),"source" to "short_player_episode")) }
-            if (id != episode?.episodeId) {
-                val ordered = detail?.episodes.orEmpty().sortedBy { it.episodeNumber }
-                val from = ordered.indexOfFirst { it.episodeId == episode?.episodeId }
-                val to = ordered.indexOfFirst { it.episodeId == id }
-                val selectionType = dramaEpisodeSelectionType(from, to)
-                analytics.event(if (selectionType == "next") "short_drama_manual_next" else "short_drama_episode_select",
-                    eventProperties + mapOf("from_episode_id" to episode?.episodeId.orEmpty(), "to_episode_id" to id, "selection_type" to selectionType))
-            }
+            analytics.event("short_episode_item_click",eventProperties + mapOf("episode_id" to id,"source" to "short_player_episode") + (detail?.episodes?.firstOrNull {it.episodeId==id}?.let { dramaEpisodeRights(it) } ?: emptyMap()))
             episodesOpen=false;controller.selectEpisode(id)
         },onDismiss={episodesOpen=false})
     if(speedOpen) PlaybackSpeedSheet(controller.speed,onSelect={
@@ -323,9 +277,6 @@ internal fun ShortDramaPlayerScreen(controller: ShortDramaPlaybackController, on
     if (subtitlesOpen) ModalBottomSheet(onDismissRequest={subtitlesOpen=false},containerColor=DramaBackground) {
         DramaSheetHeader(stringResource(R.string.drama_subtitles)) {subtitlesOpen=false}
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            DramaOptionRow(stringResource(R.string.drama_subtitle_off),"",controller.selectedSubtitleId==null) {
-                analytics.event("short_player_subtitle_click",eventProperties + mapOf("subtitle_language" to "none")); controller.selectSubtitle(null);subtitlesOpen=false
-            }
             if(controller.grant?.subtitles.isNullOrEmpty())Text(stringResource(R.string.drama_subtitles_empty),color=AchatMuted)
             controller.grant?.subtitles.orEmpty().forEach { track ->
                 DramaOptionRow(track.displayName.ifBlank {track.language},track.language.uppercase(java.util.Locale.ROOT),controller.selectedSubtitleId==track.trackId) {
@@ -480,22 +431,23 @@ internal fun DramaVideoSurface(controller: ShortDramaPlaybackController, modifie
             controller.episode?.episodeNumber?.let { put("episode_index", it) }
             put("page", if (advanceOnEnd) "short_drama_player" else "home")
             put("play_type", if (advanceOnEnd) "full" else "home_entitled")
+            put("play_position",player.currentPosition.coerceAtLeast(0)/1000.0)
+            controller.episode?.let { putAll(dramaEpisodeRights(it)) }
             episodeId?.let{put("play_session_id",controller.analyticsSession.identity(it,replaySerial))}
             put("source",if(!advanceOnEnd)"home"else analytics.source?:if(analytics.entrySource.startsWith("home_"))"home"else"short")
             if (!advanceOnEnd) put("entry_source", "home_short_drama")
         }
-        var nativePlaying = false
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (episodeId == null || controller.episode?.episodeId != episodeId || controller.media?.url != media.url ||
                     controller.grant?.authorizationId != authorizationId || controller.replaySerial != replaySerial) return
-                if(advanceOnEnd && nativePlaying != isPlaying && (isPlaying || player.playbackState == Player.STATE_READY && !player.playWhenReady)) analytics.event(if(isPlaying) "short_player_play" else "short_player_pause", properties() + mapOf("play_position" to player.currentPosition / 1000.0))
-                nativePlaying = isPlaying
                 controller.analyticsSession.playing(episodeId, replaySerial, isPlaying, android.os.SystemClock.elapsedRealtime())
                 if(isPlaying)controller.analyticsSession.capture(mapOf("entry_source" to analytics.entrySource)+properties())
-                if (isPlaying && controller.analyticsSession.started(episodeId, replaySerial)) {
-                    analytics.event("short_drama_episode_play", properties())
+                if(advanceOnEnd) {
+                    if(isPlaying) analytics.event("short_player_play",properties())
+                    else if(player.playbackState != Player.STATE_ENDED && player.playWhenReady == false) analytics.event("short_player_pause",properties())
                 }
+                if(isPlaying) controller.analyticsSession.started(episodeId,replaySerial)
             }
             override fun onRenderedFirstFrame() { if(!hasFrame)HomeLoadDiagnostics.record("full_first_frame",prepareStarted);hasFrame = true;firstFrameCallback() }
             override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int) {
@@ -510,25 +462,17 @@ internal fun DramaVideoSurface(controller: ShortDramaPlaybackController, modifie
                 if (playbackState == Player.STATE_ENDED && !controller.loading && !controller.completed && controller.media?.url == media.url && controller.replaySerial == replaySerial && episodeId != null && authorizationId != null && controller.episode?.episodeId == episodeId && controller.grant?.authorizationId == authorizationId)
                 {
                     if (controller.analyticsSession.ended(episodeId, replaySerial)) {
-                        if(advanceOnEnd) analytics.event("short_episode_finish",properties() + buildMap<String,Any> {
-                            controller.episode?.let {put("episode_right_type",dramaEpisodeRightType(it))}
-                            val ordered=controller.detail?.episodes.orEmpty().sortedBy {it.episodeNumber}
-                            ordered.getOrNull(ordered.indexOfFirst {it.episodeId==episodeId}+1)?.let {put("next_episode_id",it.episodeId);put("next_episode_right_type",dramaEpisodeRightType(it))}
-                        })
-                        analytics.event("short_drama_episode_complete", properties() + mapOf("watch_duration_ms" to controller.analyticsSession.watchDurationMs(episodeId, replaySerial, android.os.SystemClock.elapsedRealtime())))
-                        if (advanceOnEnd) controller.detail?.episodes?.sortedBy { it.episodeNumber }?.let { episodes ->
-                            val index = episodes.indexOfFirst { it.episodeId == episodeId }
-                            episodes.getOrNull(index + 1)?.takeIf { index >= 0 }?.let { next ->
-                                analytics.event("short_drama_auto_next", properties() + mapOf("from_episode_id" to episodeId, "to_episode_id" to next.episodeId))
-                            }
+                        if(advanceOnEnd) {
+                            val next=controller.detail?.episodes?.sortedBy {it.episodeNumber}?.let { episodes -> episodes.getOrNull(episodes.indexOfFirst {it.episodeId==episodeId}+1) }
+                            analytics.event("short_episode_finish",properties() + (next?.let {mapOf("next_episode_id" to it.episodeId) + dramaEpisodeRights(it,"next_episode_right_type")} ?: emptyMap()))
                         }
+
                     }
                     controller.episodeEnded(episodeId, authorizationId, advance = advanceOnEnd)
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
                 if (controller.episode?.episodeId == episodeId && controller.media?.url == media.url && controller.grant?.authorizationId == authorizationId && controller.replaySerial == replaySerial) {
-                    analytics.event("short_drama_playback_result",properties()+mapOf("status" to "failed","fail_reason" to "unavailable","stage" to "native"))
                     controller.reportMediaError()
                 }
             }

@@ -9,6 +9,59 @@ import yumo.achat.core.auth.InstallationPreferences
 import yumo.achat.core.auth.Session
 
 class AchatSessionStoreTest {
+    @Test fun `auth save atomically persists creation receipt for crash before enqueue`() {
+        val data = MemoryPreferences()
+        val store = AchatSessionStore(InstallationPreferences(data)) { "device" }
+        val created = AuthSession("u", "t", "r", "s", true, isNewUser = true)
+        store.saveAuthenticatedSession(created)
+        val restarted = AchatSessionStore(InstallationPreferences(data)) { "device" }
+        val receipt = checkNotNull(restarted.registrationReceipt("u"))
+        assertEquals(created, restarted.readSession())
+        assertEquals("auth_register:u", receipt.onceKey)
+        assertEquals("anonymous", receipt.method)
+        assertTrue(receipt.eventTime > 0)
+        restarted.clearSession()
+        restarted.saveAuthenticatedSession(created.copy(epoch = "later", isAnonymous = false))
+        assertEquals(receipt, restarted.registrationReceipt("u"))
+        restarted.saveAuthenticatedSession(created.copy(userId = "existing", isNewUser = false))
+        assertNull(restarted.registrationReceipt("existing"))
+        assertEquals(receipt, restarted.registrationReceipt("u"))
+    }
+
+    @Test fun `refresh and legacy true flags cannot fabricate original receipt`() {
+        val store = AchatSessionStore(InstallationPreferences(MemoryPreferences())) { "device" }
+        store.saveSession(AuthSession("u", "t", "r", "s", true, isNewUser = true))
+        assertNull(store.registrationReceipt("u"))
+    }
+
+    @Test fun `failed atomic auth commit publishes neither session nor registration`() {
+        val data = MemoryPreferences()
+        val store = AchatSessionStore(InstallationPreferences(data)) { "device" }
+        data.failWrites = true
+        assertThrows(IllegalStateException::class.java) {
+            store.saveAuthenticatedSession(AuthSession("u", "t", "r", "s", true, isNewUser = true))
+        }
+        data.failWrites = false
+        assertNull(store.readSession())
+        assertNull(store.registrationReceipt("u"))
+    }
+
+    @Test fun `stored creation evidence survives roundtrip without converting unknown to false`() {
+        val store = AchatSessionStore(InstallationPreferences(MemoryPreferences())) { "device" }
+        for (evidence in listOf(true, false, null)) {
+            val session = AuthSession("u", "t", "r", "s", false, isNewUser = evidence)
+            store.saveSession(session)
+            assertEquals(session, store.readSession())
+        }
+    }
+
+    @Test fun `legacy session has unknown creation evidence`() = runBlocking {
+        val preferences = InstallationPreferences(MemoryPreferences())
+        preferences.edit { it[InstallationPreferences.SESSION] =
+            """{"userId":"u","token":"t","refreshToken":"r","epoch":"e"}""" }
+        assertNull(AchatSessionStore(preferences) { "device" }.readSession()!!.isNewUser)
+    }
+
     @Test fun `migrated callback owner publishes authoritative host user with its device instead of stale core device`() = runBlocking {
         val preferences = InstallationPreferences(MemoryPreferences())
         preferences.edit {

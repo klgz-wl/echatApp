@@ -384,6 +384,11 @@ class AchatBackendClient(
         )
     }
 
+    fun walletTransactionPage(token: String, page: Int, pageSize: Int): WalletTransactionPage =
+        AchatBackendParsers.parseWalletTransactionPage(
+            get("/api/v1/wallet/transactions?page=$page&page_size=$pageSize", token),
+        )
+
     fun walletTransactions(token: String, page: Int = 1, pageSize: Int = 20): List<WalletTransaction> =
         AchatBackendParsers.parseWalletTransactions(
             get("/api/v1/wallet/transactions?page=$page&page_size=$pageSize", token),
@@ -483,10 +488,16 @@ class AchatBackendClient(
     }
 
     fun unlockDramaEpisode(token: String, dramaId: String, episodeId: String, confirmedAmount: Int, idempotencyKey: String) {
+        unlockDramaEpisodeResult(token, dramaId, episodeId, confirmedAmount, idempotencyKey)
+    }
+
+    fun unlockDramaEpisodeResult(token: String, dramaId: String, episodeId: String, confirmedAmount: Int, idempotencyKey: String): DramaUnlockResult {
         require(dramaId.isNotBlank() && episodeId.isNotBlank() && confirmedAmount >= 0 && idempotencyKey.isNotBlank() && idempotencyKey.length <= 200)
         val confirmation = homeRequest(token, "/api/v1/short-dramas/${encodeQuery(dramaId)}/episodes/${encodeQuery(episodeId)}/unlock", JSONObject()
             .put("payment_idempotency_key", idempotencyKey).put("confirmed_amount", confirmedAmount).put("currency", "coins").toString())
         if (confirmation.opt("is_unlocked") != true) throw HomeFeedServiceException("UNLOCK_NOT_CONFIRMED")
+        return DramaUnlockResult(true, (confirmation.opt("unlock_id") as? String)?.takeIf { it.isNotBlank() },
+            yumo.achat.core.wallet.WalletDebitSnapshot.fromJson(confirmation))
     }
 
     fun resolveDramaPreview(token: String, resolverUrl: String): ResolvedDramaPreview = resolveDramaResource(token, resolverUrl, "preview")

@@ -40,10 +40,10 @@ class PaymentOfficialReceiptTest {
   assertNull(engine.state.value.record!!.error)
   f.api.queryFailure=false;engine.poll(key);engine.buy("different","main")
   assertEquals(key,engine.state.value.record!!.key);assertEquals(1,f.orders)
-  assertFalse(f.tracker.events.any{it.name=="purchase_success"})
+  assertFalse(f.tracker.events.any{it.name=="coin_pay_result" && it.values["pay_result"]=="success"})
   f.api.status="paid";f.api.fulfillment="fulfilled";engine.poll(key)
   assertEquals(PaymentStage.SUCCESS,engine.state.value.record!!.stage)
-  assertEquals(1,f.tracker.events.count{it.name=="purchase_success"})
+  assertEquals(1,f.tracker.events.count{it.name=="coin_pay_result" && it.values["pay_result"]=="success"})
  }
  @Test fun `receipt evidence cannot update another account original order`()=runBlocking {
   val f=PaymentEngineTest.Fixture();f.login();f.api.official=true
@@ -78,7 +78,7 @@ class PaymentOfficialReceiptTest {
   assertNull(engine.state.value.record!!.error);assertFalse(engine.state.value.record!!.officialResultUnconfirmed)
   f.api.queryFailure=false;engine.recharge(original.orderId,confirmedStorePurchase=true)
   assertEquals(PaymentStage.AWAITING_FULFILLMENT,engine.state.value.record!!.stage)
-  assertFalse(f.tracker.events.any{it.name=="purchase_success"});assertEquals(1,f.orders)
+  assertFalse(f.tracker.events.any{it.name=="coin_pay_result" && it.values["pay_result"]=="success"});assertEquals(1,f.orders)
  }
  @Test fun `unmatched null legacy or foreign recovered receipt cannot lend evidence to current order`()=runBlocking {
   val f=PaymentEngineTest.Fixture();f.login();f.api.official=true

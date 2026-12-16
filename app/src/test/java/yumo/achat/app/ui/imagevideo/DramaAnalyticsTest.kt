@@ -6,105 +6,50 @@ import yumo.achat.core.analytics.EventTracker
 
 class DramaAnalyticsTest {
     private val recorded = mutableListOf<Pair<String, Map<String, Any>>>()
-    private var lastOnceKey: String? = null
     private val tracker = object : EventTracker {
-        override fun track(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) {
-            lastOnceKey = onceKey
-            recorded += name to parameters
-        }
+        override fun track(name:String, parameters:Map<String,Any>,userId:String?,onceKey:String?) { fail("PRODUCT required") }
+        override fun trackProduct(name:String,parameters:Map<String,Any>,userId:String?,onceKey:String?) { recorded += name to parameters }
     }
-    @Test fun `product scopes canonical page fields and preserves compatibility aliases`() {
-        var product = false
-        val productTracker = object: EventTracker {
-            override fun track(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) { fail("must use PRODUCT") }
-            override fun trackProduct(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) { product = true; recorded += name to parameters }
-        }
-        val analytics = DramaAnalytics(productTracker) { "owner" }
-        analytics.event("short_drama_page_expose", mapOf("page" to "short_home"))
-        assertTrue(product)
-        assertEquals("short", recorded.single().second["page_name"])
-        assertEquals("short_home", recorded.single().second["page_variant"])
-        assertEquals("short_home", recorded.single().second["page"])
-        assertEquals("compatibility", recorded.single().second["analytics_role"])
+    @Test fun translatesRealCardsWithoutLegacyOutputs() {
+        val a=DramaAnalytics(tracker){"owner"}
+        a.event("short_drama_card_expose",mapOf("page" to "short_rank","module" to "top10","drama_id" to "d","drama_name" to "title","rank" to 3))
+        assertEquals("short_top10_drama_expose",recorded.single().first)
+        assertEquals("short_top10",recorded.single().second["page_name"])
+        assertEquals(3,recorded.single().second["top_rank"])
+        assertFalse(recorded.single().second.containsKey("analytics_role"))
     }
-    @Test fun `delegates share content context while ownership cannot revive stale account`() {
-        var active = true
-        val original = DramaAnalytics(tracker) { "owner" }
-        val delegate = original.withOwner { active }
-        delegate.entrySource = "home_short_drama"
-        delegate.dramaId = "same-drama"
-        assertEquals("same-drama", original.dramaId)
-        original.episodeId = "episode"
-        delegate.event("short_drama_coin_page_expose")
-        assertEquals("episode", recorded.single().second["episode_id"])
-        assertEquals("home", recorded.single().second["source"])
-        active = false
-        delegate.event("short_drama_unlock_click")
-        assertEquals(1, recorded.size)
+    @Test fun removesCustomDiagnosticsAndCompatibilityEvents() {
+        val a=DramaAnalytics(tracker){"owner"}
+        listOf("short_drama_load_result","page_view","feature_click","short_drama_view_end","short_drama_subscription_open","short_drama_history_expose").forEach { a.event(it) }
+        assertTrue(recorded.isEmpty())
     }
-    @Test fun `privacy request hash and retry once key preserve safe outcome`() {
-        val digest = dramaRequestId("abc")
-        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", digest)
-        val analytics = DramaAnalytics(tracker) { "owner" }
-        analytics.event("short_drama_unlock_result", mapOf("request_id" to digest, "status" to "unknown", "reason" to "price_changed",
-            "url" to "https://secret", "token" to "secret", "comment" to "private", "price" to 0, "error" to RuntimeException("secret")), "unlock:$digest")
-        assertEquals(digest, recorded.single().second["request_id"])
-        assertEquals("unlock:$digest", lastOnceKey)
-        assertEquals(0, recorded.single().second["price"])
-        assertFalse(recorded.single().second.containsKey("url"))
-        assertFalse(recorded.single().second.containsKey("comment"))
+    @Test fun preservesOriginalRequestAndOmitsQuotesAndPrivateFields() {
+        val a=DramaAnalytics(tracker){"owner"}
+        val request=dramaRequestId("original")
+        a.event("short_ep_unlock_success",mapOf("request_id" to request,"diamond_cost" to 5L,"cost_coin" to 0,"unlock_id" to request,"token" to "secret","url" to "https://secret"))
+        assertEquals(request,recorded.single().second["request_id"])
+        assertEquals(request,recorded.single().second["unlock_id"])
+        assertEquals(0,recorded.single().second["cost_coin"])
+        assertFalse(recorded.single().second.containsKey("diamond_cost"))
         assertFalse(recorded.single().second.containsKey("token"))
-        assertFalse(recorded.single().second.containsKey("error"))
     }
-    @Test fun `invalid and numeric request ids are omitted without losing failure`() {
-        val analytics = DramaAnalytics(tracker) { "owner" }
-        analytics.event("short_drama_load_result", mapOf("request_id" to 123L, "status" to "failed", "reason" to "raw error body"))
-        assertFalse(recorded.single().second.containsKey("request_id"))
-        assertFalse(recorded.single().second.containsKey("reason"))
-        assertEquals("failed", recorded.single().second["status"])
+    @Test fun staleOwnerCannotEmit() {
+        val a=DramaAnalytics(tracker){"owner"}.withOwner { false }
+        a.event("short_home_view")
+        assertTrue(recorded.isEmpty())
     }
-    @Test fun `history origin follows actual open into playback without contaminating discovery`() {
-        val analytics = DramaAnalytics(tracker) { "owner" }
-        analytics.event("feature_click", mapOf("action" to "short_drama_open", "source" to "video", "page_name" to "short_history"))
-        assertEquals("video", analytics.source)
-        val delegated = analytics.withOwner { true }
-        delegated.entrySource = "short_history"
-        delegated.event("short_drama_episode_play", mapOf("page" to "short_drama_player"))
-        assertEquals("video", recorded.last().second["source"])
-        delegated.event("short_drama_view_end", mapOf("page" to "short_drama_player", "watch_duration_ms" to 12L))
-        assertEquals("video", recorded.last().second["source"])
-        delegated.event("short_drama_history_expose", mapOf("page" to "short_home", "module" to "history"))
-        assertEquals("short", recorded.last().second["source"])
-        assertEquals("video", analytics.source)
-        delegated.source = "home"
-        assertEquals("home", analytics.source)
+    private fun episode(amount: Int? = 5, vip: Boolean = true, canPlay: Boolean = false, reason: String = "EPISODE_LOCKED", unlocked: Boolean? = null) =
+        yumo.achat.core.backend.ShortDramaEpisode("e", 1, "", amount, vip, canPlay, reason, isUnlocked = unlocked)
+    @Test fun vipOrderedGateAndUnknownAreDistinct() {
+        assertEquals("pass", dramaVipCheckResult(episode()))
+        assertEquals("pass", dramaVipCheckResult(episode(canPlay = true, reason = "allowed")))
+        assertEquals("reject", dramaVipCheckResult(episode(reason = "VIP_EXPIRED")))
+        assertEquals("reject", dramaVipCheckResult(episode(canPlay = true, reason = "VIP_REQUIRED")))
+        assertNull(dramaVipCheckResult(episode(reason = "PRICE_NOT_CONFIGURED")))
     }
-    @Test fun `context follows entry and unavailable ids are omitted`() {
-        val analytics = DramaAnalytics(tracker) { "user" }
-        analytics.entrySource = "short_banner"
-        analytics.dramaId = "drama"
-        analytics.event("short_drama_subscription_open", mapOf("trigger" to "short"))
-        assertEquals("short_banner", recorded.single().second["entry_source"])
-        assertEquals("drama", recorded.single().second["drama_id"])
-        assertFalse(recorded.single().second.containsKey("episode_id"))
-    }
-    @Test fun `explicit content properties override ambient context`() {
-        val analytics = DramaAnalytics(tracker) { null }
-        analytics.dramaId = "old"
-        analytics.event("short_drama_history_click", mapOf("drama_id" to "new"))
-        assertEquals("new", recorded.single().second["drama_id"])
-    }
-    @Test fun `module impressions do not inherit content from prior playback`() {
-        val analytics = DramaAnalytics(tracker) { null }
-        analytics.dramaId = "old"; analytics.episodeId = "old-episode"
-        analytics.event("short_drama_page_expose", mapOf("page" to "short_home"))
-        assertFalse(recorded.single().second.containsKey("drama_id"))
-        assertFalse(recorded.single().second.containsKey("episode_id"))
-    }
-    @Test fun `analytics failure cannot interrupt playback or billing`() {
-        val analytics = DramaAnalytics(object : EventTracker {
-            override fun track(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) { error("offline") }
-        }) { null }
-        analytics.event("short_drama_unlock_click")
+    @Test fun paidUnlockedIsNotFreeAndMissingQuoteStaysUnknown() {
+        assertEquals("pay_only", dramaEpisodeRightType(episode(vip = false, canPlay = true, reason = "allowed", unlocked = true)))
+        assertNull(dramaEpisodeRightType(episode(amount = null)))
+        assertTrue(dramaEpisodeRights(episode(amount = null)).isEmpty())
     }
 }

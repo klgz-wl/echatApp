@@ -6,6 +6,16 @@ import org.junit.Test
 import yumo.achat.core.backend.DramaPage
 
 class DramaDiscoveryControllerTest {
+    @Test fun viewReadinessRequiresSuccessfulResponseAndRejectsFailedRefresh() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        var failed=true
+        val c=DramaPageController(scope,{it:String->it}) {page->if(failed)error("offline") else DramaPage(emptyList(),0,page,20)}
+        assertFalse(c.readyForView)
+        c.reload();assertFalse(c.readyForView)
+        failed=false;c.reload();assertTrue(c.readyForView)
+        failed=true;c.reload();assertFalse(c.readyForView)
+        c.close();scope.cancel()
+    }
     @Test fun paginationFailureRetainsItemsAndRetriesSamePage() {
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
         val calls=mutableListOf<Int>(); var fail=true

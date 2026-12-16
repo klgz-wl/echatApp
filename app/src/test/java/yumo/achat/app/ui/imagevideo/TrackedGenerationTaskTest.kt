@@ -8,6 +8,42 @@ import yumo.achat.core.backend.VisualGenerationTask
 import yumo.achat.core.backend.VisualResource
 
 class TrackedGenerationTaskTest {
+    @Test fun `original atomic debit persists and polls cannot rewrite it`() {
+        val original = yumo.achat.core.wallet.WalletDebitSnapshot.fromFields(10, 7, 3)!!
+        val accepted = VisualGenerationTask("t", "processing", "video", "fast", "template", 99, null, false, null, null, original)
+        val tracked = accepted.toTrackedGenerationTask("Title")
+        val restored = decodeTrackedGenerationTasks(encodeTrackedGenerationTasks(listOf(tracked))).single()
+        assertEquals(original, restored.debitSnapshot)
+        val poll = accepted.copy(status = "failed", refunded = true, debitSnapshot = yumo.achat.core.wallet.WalletDebitSnapshot.fromFields(100, 7, 93))
+        assertEquals(original, poll.toTrackedGenerationTask("Title", restored).debitSnapshot)
+        assertEquals(original, accepted.copy(debitSnapshot = null).toTrackedGenerationTask("Title", restored).debitSnapshot)
+        assertEquals(null, decodeTrackedGenerationTasks("""[{"task_id":"old","diamond_cost":7,"has_diamond_cost":true}]""").single().debitSnapshot)
+    }
+
+    @Test fun `polling cannot replace original debit and unknown snapshot adopts actual amount`() {
+        val accepted = VisualGenerationTask("t", "processing", "video", "fast", "template", 7, null, false, null, null)
+        val original = accepted.toTrackedGenerationTask("Title").copy(ownerUserId = "owner")
+        val polled = accepted.copy(status = "succeeded", diamondCost = 9).toTrackedGenerationTask("Title", original)
+        assertEquals(7, polled.diamondCost)
+        assertEquals("succeeded", polled.status)
+        assertEquals("owner", polled.ownerUserId)
+        val adopted = accepted.copy(diamondCost = 0).toTrackedGenerationTask("Title", original.copy(hasDiamondCost = false))
+        assertEquals(0, adopted.diamondCost)
+        assertTrue(adopted.hasDiamondCost)
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            accepted.copy(taskId = "other").toTrackedGenerationTask("Title", original)
+        }
+    }
+
+    @Test fun `zero debit survives storage while legacy and history remain unknown`() {
+        val legacy = decodeTrackedGenerationTasks("""[{"task_id":"t","diamond_cost":0}]""").single()
+        assertFalse(legacy.hasDiamondCost)
+        val knownZero = legacy.copy(hasDiamondCost = true)
+        val restored = decodeTrackedGenerationTasks(encodeTrackedGenerationTasks(listOf(knownZero))).single()
+        assertTrue(restored.hasDiamondCost)
+        assertEquals(0, restored.diamondCost)
+    }
+
     @Test
     fun `home badges only show active generation and unviewed completion`() {
         val base = TrackedGenerationTask(
@@ -88,6 +124,7 @@ class TrackedGenerationTaskTest {
         val trackedTask = task.toTrackedGenerationTask("Rose template")
 
         assertEquals("task-12345678", trackedTask.taskId)
+        assertTrue(trackedTask.hasDiamondCost)
         assertEquals("Rose template", trackedTask.title)
         assertEquals("https://example.test/generated.webp", trackedTask.resultUrl)
         assertEquals("https://example.test/thumb.webp", trackedTask.thumbnailUrl)

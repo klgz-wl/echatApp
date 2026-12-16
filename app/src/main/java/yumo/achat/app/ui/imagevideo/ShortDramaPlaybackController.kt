@@ -24,10 +24,9 @@ class ShortDramaPlaybackController(
     internal var analyticsPage:String = "short_drama_player"
     internal var analyticsClock:()->Long = android.os.SystemClock::elapsedRealtime
     private var analyticsRetry=false
-    private var subtitlesDisabled = false
+    private val vipResults = mutableSetOf<Pair<String, String>>()
     private fun contentProperties(id:String?=episode?.episodeId):Map<String,Any> = buildMap {
         dramaId?.let{put("drama_id",it)};id?.let{put("episode_id",it)}
-        episode?.takeIf {it.episodeId==id}?.let {put("episode_right_type",dramaEpisodeRightType(it))}
         put("entry_source",if(analyticsPage=="home")"home_short_drama"else analytics.entrySource)
         put("page_name",analyticsPage);put("page_variant",analyticsPage)
         put("source",if(analyticsPage=="home")"home"else analytics.source?:if(analytics.entrySource.startsWith("home_"))"home"else"short")
@@ -35,7 +34,7 @@ class ShortDramaPlaybackController(
     private fun finishViewing(reason:String) {
         try {
             val id=episode?.episodeId?:return
-            analyticsSession.finish(id,replaySerial,analyticsClock())?.let { analytics.event("short_drama_view_end",it+mapOf("end_reason" to reason)) }
+            analyticsSession.finish(id,replaySerial,analyticsClock())
         }catch(_:Exception){ /* View summaries never block playback teardown. */ }
     }
     private suspend fun <T> loadOutcome(stage:String,operation:String="load",id:String?=episode?.episodeId,block:suspend ()->T):T {
@@ -43,10 +42,9 @@ class ShortDramaPlaybackController(
         val props=contentProperties(id)+mapOf("stage" to stage,"operation" to operation,"is_retry" to analyticsRetry)
         try {
             val result=block()
-            if(version==generation&&!closed&&currentCoroutineContext().isActive)analytics.event("short_drama_load_result",props+mapOf("is_success" to true))
             return result
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){if(version==generation&&!closed&&currentCoroutineContext().isActive)analytics.event("short_drama_load_result",props+mapOf("is_success" to false,"fail_reason" to dramaOutcomeReason(e)));throw e}
+        catch(e:Exception){throw e}
     }
     var detail by mutableStateOf<ShortDramaDetail?>(null); private set
     var episode by mutableStateOf<ShortDramaEpisode?>(null); private set
@@ -132,7 +130,7 @@ class ShortDramaPlaybackController(
         val e=episode ?: return false
         val amount=e.amount?.takeIf {it>0} ?: return false
         if(accessAction(e.accessReason)==DramaPlaybackAction.VipRequired)return false
-        analytics.event("short_next_ep_check_coin",contentProperties()+mapOf("next_episode_id" to e.episodeId,"need_coin" to amount,"user_coin" to balance,"coin_balance_status" to if(balance>=amount) "sufficient" else "insufficient"))
+        analytics.event("short_next_ep_check_coin",contentProperties()+dramaEpisodeRights(e)+mapOf("next_episode_id" to e.episodeId,"need_coin" to amount,"user_coin" to balance,"coin_balance_status" to if(balance>=amount && action!=DramaPlaybackAction.TopUpRequired)"sufficient" else "insufficient"))
         if(balance<amount || action==DramaPlaybackAction.TopUpRequired) {
             rechargeEpisode=RechargeEpisode(requireNotNull(dramaId),e.episodeId,amount)
             action=DramaPlaybackAction.TopUpRequired
@@ -163,6 +161,7 @@ class ShortDramaPlaybackController(
     }
     private fun switch(block: suspend () -> Unit) {
         rechargeEpisode=null;rechargeConfirmed=false;analyticsRetry=false
+        vipResults.clear()
         generation++; work?.cancel(); renewal?.cancel(); subtitleJob?.cancel(); subtitleVersion++
         grant = null; media = null; subtitleMedia = null; selectedSubtitleId = null
         resumeAfterMediaError = false; deferredPlay = false
@@ -186,6 +185,12 @@ class ShortDramaPlaybackController(
         ensureCurrent(version)
         detail = result
         episode = result.episodes.firstOrNull { it.episodeId == id } ?: if (id == null) result.episodes.minByOrNull { it.episodeNumber } else null
+        if (analyticsPage != "home") episode?.let { e ->
+            dramaVipCheckResult(e)?.let { result ->
+                if (vipResults.add(e.episodeId to result)) analytics.event("short_next_ep_check_vip",
+                    contentProperties(e.episodeId) + dramaEpisodeRights(e) + mapOf("next_episode_id" to e.episodeId, "check_result" to result, "source" to "short_vip_limit"))
+            }
+        }
     }
     private suspend fun load(id: String?) { fresh(id); playIfAllowed() }
     private suspend fun playIfAllowed() {
@@ -206,7 +211,7 @@ class ShortDramaPlaybackController(
         subtitleJob?.cancel()
         val subtitleSerial=++subtitleVersion
         subtitleMedia=null
-        val track=if(subtitlesDisabled) null else value.subtitles.firstOrNull {it.trackId==selectedSubtitleId} ?: value.subtitles.firstOrNull()
+        val track=value.subtitles.firstOrNull {it.trackId==selectedSubtitleId} ?: value.subtitles.firstOrNull()
         selectedSubtitleId=track?.trackId
         if(track==null)subtitleMedia=null
         val resolved = loadOutcome("media","resolve"){
@@ -264,9 +269,18 @@ class ShortDramaPlaybackController(
     private suspend fun unlock(intent: DramaUnlockIntent) {
         val version = generation
         val request=dramaRequestId(intent.idempotencyKey)
-        val props=contentProperties(intent.episodeId)+mapOf("drama_id" to intent.dramaId,"request_id" to request,"diamond_cost" to intent.amount.toLong(),"price_source" to "episode_quote","is_retry" to analyticsRetry)
-        fun outcome(status:String,reason:String?=null){if(version==generation&&!closed)analytics.event("short_drama_unlock_result",props+buildMap<String,Any>{put("status",status);reason?.let{put("fail_reason",it)}},"short_unlock:$request:$status:${reason.orEmpty()}")}
-        try { gateway.unlockDramaEpisode(intent.dramaId,intent.episodeId,intent.amount,intent.idempotencyKey) }
+        val props=contentProperties(intent.episodeId)+(episode?.let { dramaEpisodeRights(it) } ?: emptyMap())+mapOf("drama_id" to intent.dramaId,"request_id" to request,"unlock_id" to request,"is_retry" to analyticsRetry)
+        fun outcome(status:String,reason:String?=null,result:yumo.achat.core.backend.DramaUnlockResult?=null) {
+            if(version!=generation || closed || status=="unknown" || (status=="success" && result?.debit==null)) return
+            val name=if(status=="success")"short_ep_unlock_success" else "short_ep_unlock_fail"
+            analytics.event(name,props+buildMap<String,Any>{ if(status=="success") {
+                result?.unlockId?.let { put("unlock_id",it) }
+                result?.debit?.let { put("cost_coin",it.chargedAmount); putAll(it.properties()) }
+            }; reason?.let {put("error_code",it);put("error_msg",it)} },"short_unlock:$request:$status")
+        }
+        val result = try { gateway.unlockDramaEpisodeResult(intent.dramaId,intent.episodeId,intent.amount,intent.idempotencyKey).also {
+            if (!it.isUnlocked) throw HomeFeedServiceException("UNLOCK_NOT_CONFIRMED")
+        } }
         catch(e:CancellationException){throw e}
         catch(e:Exception){
             val reason=dramaOutcomeReason(e)
@@ -283,14 +297,13 @@ class ShortDramaPlaybackController(
             }
             throw e
         }
-        ensureCurrent(version); outcome("success"); unlockSuccessSerial++
+        ensureCurrent(version); outcome("success", result=result); unlockSuccessSerial++
         unlockStore.clear(intent); pendingUnlock = null
         fresh(intent.episodeId); playIfAllowed()
     }
     fun selectSubtitle(id: String?) {
         if (closed) return
         subtitleJob?.cancel(); val serial = ++subtitleVersion; val version = generation
-        subtitlesDisabled = id == null
         selectedSubtitleId = id; subtitleMedia = null
         if (errorCode == "DRAMA_SUBTITLE_ERROR") { errorCode = null; action = DramaPlaybackAction.None }
         scheduleRenewal()
@@ -338,7 +351,6 @@ class ShortDramaPlaybackController(
         return expiry
     }
     internal fun reportSubtitleError(){if(!closed){
-        analytics.event("short_drama_load_result",contentProperties()+mapOf("stage" to "subtitle","operation" to "prepare","is_retry" to analyticsRetry,"is_success" to false,"fail_reason" to "unavailable"))
         subtitleFailed()
     }}
     private fun subtitleFailed() {
@@ -398,7 +410,8 @@ class ShortDramaPlaybackController(
     fun setMuted(value: Boolean) { muted = value }
     @JvmName("changeSpeed")
     fun setSpeed(value: Float) { if (value.isFinite() && value in 0.25f..3f) speed = value }
-    fun close() { finishViewing("exit");closed = true; generation++; work?.cancel(); renewal?.cancel(); subtitleJob?.cancel(); grant = null; media = null; subtitleMedia = null }
+    fun close() { finishViewing("exit");closed = true; vipResults.clear()
+        generation++; work?.cancel(); renewal?.cancel(); subtitleJob?.cancel(); grant = null; media = null; subtitleMedia = null }
 }
 
 internal fun dramaOutcomeReason(error:Exception):String {

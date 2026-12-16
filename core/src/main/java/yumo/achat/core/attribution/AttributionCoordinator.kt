@@ -48,6 +48,8 @@ class AttributionCoordinator @Inject constructor(
     val snapshots = mutableSnapshots.asStateFlow()
     private val mutableResults = MutableSharedFlow<AttributionResult>(replay = 16, extraBufferCapacity = 16)
     val results = mutableResults.asSharedFlow()
+    /** Observation only: does not change stage budgets, retries or routing. */
+    var onStageTimeout: ((String) -> Unit)? = null
     private enum class Stage { PRE_AUTH, POST_AUTH, HOME }
 
     private val cacheLoaded = scope.launch {
@@ -114,7 +116,7 @@ class AttributionCoordinator @Inject constructor(
         }
         val remainingNanos = deadline - System.nanoTime()
         if (remainingNanos <= 0L) return snapshots.value?.isMediaAttribution() == true
-        withTimeoutOrNull((remainingNanos + 999_999L) / 1_000_000L) {
+        val completed = withTimeoutOrNull((remainingNanos + 999_999L) / 1_000_000L) {
             val confirmation = source.preHomeConfirmation
             if (confirmation == null) {
                 snapshots.first { it?.isMediaAttribution() == true }
@@ -126,6 +128,7 @@ class AttributionCoordinator @Inject constructor(
                     }
             }
         }
+        if(completed==null && snapshots.value?.hasValidAttribution()!=true) runCatching { onStageTimeout?.invoke(stage.name) }
         return snapshots.value?.isMediaAttribution() == true
     }
     suspend fun awaitInitial(): Boolean = awaitStage(Stage.PRE_AUTH, config.timeoutMillis)

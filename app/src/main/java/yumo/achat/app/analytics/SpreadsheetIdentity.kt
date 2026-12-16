@@ -1,55 +1,53 @@
 package yumo.achat.app.analytics
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.os.Build
-import yumo.achat.app.BuildConfig
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.contentOrNull
+import yumo.achat.core.backend.AuthSession
+import yumo.achat.core.backend.AchatSessionStore
 
-/** Installation classification is frozen for this process before activation is persisted. */
-internal class SpreadsheetIdentity(private val context: Context) {
-    private val preferences = context.getSharedPreferences("spreadsheet_analytics_identity", Context.MODE_PRIVATE)
-    private val newInstallation = !preferences.getBoolean("activated", false) &&
-        runCatching { yumo.achat.core.backend.AchatSessionStore(context).readSession() == null }.getOrDefault(false)
-    fun parameters(snapshot: JsonObject? = null): Map<String, Any> = buildMap {
-        put("user_type", if (newInstallation) "new" else "old")
-        put("login_type", preferences.getString("login_type", "unknown").orEmpty())
-        put("device", Build.MODEL.orEmpty()); put("os", "android")
-        put("channel", BuildConfig.FLAVOR)
-        put("network", runCatching {
-            val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val capabilities = manager.getNetworkCapabilities(manager.activeNetwork)
-            if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) "wifi" else "unknown"
-        }.getOrDefault("unknown"))
-        val status = snapshot?.get("af_status")?.jsonPrimitive?.contentOrNull?.lowercase(java.util.Locale.ROOT)
-        when (status) {
-            "organic" -> { put("is_ad_traffic", 0); put("is_ad_attribution", 0) }
-            "non-organic", "non_organic" -> { put("is_ad_traffic", 1); put("is_ad_attribution", 1) }
+/** Installation classification freezes before this process can activate. */
+internal class SpreadsheetIdentity private constructor(context: Context) {
+    private val prefs=context.getSharedPreferences("spreadsheet_identity",Context.MODE_PRIVATE)
+    private val historical= prefs.getBoolean("activated",false) || prefs.contains("activation_id") || AchatSessionStore(context).readSession()!=null
+    private val userType=if(historical)"old" else "new"
+    private val current=SpreadsheetSessionContext(userType)
+    fun updateSession(value:AuthSession?)=current.updateSession(value)
+    fun updateAttribution(owner:String,status:String,campaign:String?=null,side:String?=null)=current.updateAttribution(owner,status,campaign,side)
+    fun updateSide(owner:String,isB:Boolean?)=current.updateSide(owner,isB)
+    fun parameters():Map<String,Any> = current.parameters()
+    fun activationId():String? = runCatching { synchronized(this) {
+        prefs.getString("activation_id",null) ?: java.util.UUID.randomUUID().toString().let { id ->
+            id.takeIf { prefs.edit().putString("activation_id",id).commit() }
         }
-        snapshot?.get("campaign_id")?.jsonPrimitive?.contentOrNull?.let { put("attribution_id", it) }
-        preferences.getString("attribution_id", null)?.let { put("attribution_id", it) }
-        preferences.getString("side_type", null)?.let { put("side_type", it) }
+    } }.getOrNull()
+    fun needsActivation()=prefs.contains("activation_id") || !historical
+    companion object {
+        @Volatile private var instance:SpreadsheetIdentity?=null
+        fun get(context:Context):SpreadsheetIdentity=instance ?: synchronized(this) {instance ?: SpreadsheetIdentity(context.applicationContext).also {instance=it}}
     }
-    fun loginMethod(method: String) { preferences.edit().putString("login_type", method).apply() }
-    fun activated(owner: String): String? = synchronized(lock) {
-        if (!newInstallation) { preferences.edit().putBoolean("activated", true).apply(); return@synchronized null }
-        if (preferences.getBoolean("activated", false)) null else {
-            val id = java.util.UUID.randomUUID().toString()
-            if (preferences.edit().putBoolean("activated", true).putString("activation_id", id).commit()) id else null
+}
+
+/** Pure owner-fenced context shared by the runtime and authentication boundary. */
+internal class SpreadsheetSessionContext(private val userType:String) {
+    private var session:AuthSession?=null
+    private var attribution:Map<String,Any> = emptyMap()
+    private var side:String?=null
+    @Synchronized fun updateSession(value:AuthSession?) {
+        if(session?.userId!=value?.userId) { attribution=emptyMap();side=null }
+        session=value
+    }
+    @Synchronized fun updateAttribution(owner:String,status:String,campaign:String?=null,side:String?=null) {
+        if(session?.userId!=owner || status !in setOf("success","skip","fail"))return
+        if(attribution["attribution_status"]=="success" && status!="success")return
+        attribution=buildMap {
+            put("attribution_status",status)
+            if(status!="fail") { put("is_ad_traffic",if(status=="success")1 else 0);put("is_ad_attribution",if(status=="success")1 else 0) }
+            campaign?.takeIf(String::isNotBlank)?.let {put("attribution_id",it)}
         }
+        side?.takeIf {it in setOf("A_side","B_side")}?.let {this.side=it}
     }
-    fun launchSource(): String = preferences.getString("launch_source", "unknown").orEmpty()
-    fun recordLaunch(intent: android.content.Intent?) {
-        val source = when {
-            intent?.action in setOf(android.content.Intent.ACTION_SEND, android.content.Intent.ACTION_SEND_MULTIPLE) -> "share"
-            intent?.data != null -> "deep_link"
-            intent?.action == android.content.Intent.ACTION_MAIN && intent.hasCategory(android.content.Intent.CATEGORY_LAUNCHER) -> "icon_open"
-            else -> "unknown"
-        }
-        preferences.edit().putString("launch_source", source).apply()
+    @Synchronized fun updateSide(owner:String,isB:Boolean?) { if(session?.userId==owner && isB!=null)side=if(isB)"B_side" else "A_side" }
+    @Synchronized fun parameters():Map<String,Any> = buildMap {
+        put("user_type",userType)
+        session?.let {put("login_type",if(it.isAnonymous)"anonymous" else "account_pwd");putAll(attribution);side?.let {s->put("side_type",s)}}
     }
-    companion object { private val lock = Any() }
 }

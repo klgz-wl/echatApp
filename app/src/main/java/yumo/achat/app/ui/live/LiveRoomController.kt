@@ -17,7 +17,7 @@ import java.net.URLEncoder
 import java.util.UUID
 
 internal enum class LiveRoomPhase { LOADING, PUBLIC, QUOTE, CONFIRMING, WAITING_FUNDS, SWITCHING, PRIVATE, ENDING, ENDED, ERROR }
-internal data class LiveMediaTarget(val url:String,val version:Long,val instanceId:String?=null,val deadline:Long=Long.MAX_VALUE,val assetId:String="",val startDeadline:Long=Long.MAX_VALUE,val blurSwitch:Boolean=false,val startPositionMillis:Long=0,val clipSource:String="routine",val giftId:String?=null)
+internal data class LiveMediaTarget(val url:String,val version:Long,val instanceId:String?=null,val deadline:Long=Long.MAX_VALUE,val assetId:String="",val startDeadline:Long=Long.MAX_VALUE,val blurSwitch:Boolean=false,val startPositionMillis:Long=0,val clipSource:String="routine",val giftId:String?=null,val durationMillis:Long?=null)
 internal data class LiveChatMessage(val id:String,val name:String,val text:String,val gift:Boolean=false,val giftId:String?=null,val giftScope:String?=null,val giftIcon:String?=null,val own:Boolean=false,val messageId:String?=null)
 internal data class LiveGiftRow(val id:String,val name:String,val price:Long,val scope:String,val icon:String?)
 internal data class LiveQuoteState(val id:String,val minutePrice:Long,val initialMinutes:Int,val total:Long,val expiresAt:String)
@@ -65,40 +65,90 @@ internal class LiveRoomController(
  private val pendingGiftEvents=mutableMapOf<String,JSONObject>()
  private val requestedGifts=mutableSetOf<String>()
  private var privateRequestId:String?=null
- private var visibleSince=elapsedMillis()
- private val privateEnterEvents=mutableSetOf<String>()
+ private var rechargeContext:LiveRechargeContext?=null
+ private var openedRechargeContext:LiveRechargeContext?=null
+ private val rechargeReturns=mutableSetOf<String>()
+ private fun observeBalance(scene:String,need:Long,wallet:Long?) {
+  val context=LiveRechargeContext(scene,need,wallet?.takeIf{it>=0})
+  rechargeContext=context
+  context.check()?.let{roomEvent("live_balance_check",it)}
+ }
+ fun rechargeProperties():Map<String,Any> = analyticsProperties() + (rechargeContext?.redirect() ?: emptyMap())
+ fun rechargeOpened(){if(valid()&&state.requiresRecharge&&rechargeContext!=null){openedRechargeContext=rechargeContext;roomEvent("live_redirect_coin_shop",openedRechargeContext!!.redirect())}}
+ fun rechargeReturned(orderKey:String,addedCoin:Long?=null){
+  val context=openedRechargeContext?:return
+  if(!valid()||!rechargeReturns.add(orderKey))return
+  roomEvent("live_coin_buy_back",buildMap<String,Any>{put("scene_type",context.scene);addedCoin?.takeIf{it>=0}?.let{put("added_coin",it)}},"live_recharge_return:$visitKey:$orderKey")
+  openedRechargeContext=null
+ }
  private val playbackEvents=mutableSetOf<String>()
+ private val privateEnterEvents=mutableSetOf<String>()
+ private var amountFacts:LivePrivateAmountFacts?=null
+ private val runoutEvents=mutableSetOf<String>()
+ private val acceptedGiftEvents=mutableMapOf<String,Pair<String,String>>()
+ private val giftEventMetadata=mutableMapOf<String,JSONObject>()
+ private fun runout(session:String,reason:String){
+  if(session!=state.sessionId||!liveBalanceRunout(reason)||!runoutEvents.add(session))return
+  roomEvent("live_private_room_balance_runout",mapOf("stay_duration" to (elapsedMillis()-activeSince).coerceAtLeast(0)),"private_runout:$session")
+ }
+ internal fun giftVideo(event:String,selected:JSONObject):String? {
+  val accepted=acceptedGiftEvents[event]?:return null
+  val payload=giftEventMetadata[event]?:selected
+  if(payload.optString("gift_id")!=accepted.first||payload.optString("charge_id")!=accepted.second)return null
+  val asset=payload.optString("asset_version_id").takeIf{it.isNotBlank()}?:return null
+  if(asset!=selected.optString("asset_version_id"))return null
+
+  return accepted.first
+ }
  internal fun analyticsProperties():Map<String,Any> = buildMap {
-  put("anchor_id",personaId);put("room_type",if(state.privateActive)"private"else"public");roomId?.let{put("room_id",it)}
-  put("persona_id",personaId);put("source",source);put("room_mode",if(state.sessionId!=null||state.privateActive)"private"else"public")
+  put("anchor_id",personaId);put("source",if(source=="home")"home_feed"else"live_home_feed");put("room_type",if(state.privateActive)"private"else"public");roomId?.let{put("room_id",it)}
   state.visitId?.let{put("visit_id",it)};state.sessionId?.let{put("live_session_id",it)}
  }
  private fun roomEvent(name:String,properties:Map<String,Any>,onceKey:String?=null,context:Map<String,Any> = analyticsProperties()) {
   try{analytics.event(name,context+properties,onceKey)}catch(_:Exception){}
  }
- private fun feature(action:String) { roomEvent("feature_click",mapOf("action" to action,"page_name" to "live_room","page_variant" to "live_room")) }
+ private fun feature(action:String) { when(action) {
+  "gifts_open" -> roomEvent("live_gift_btn_click",emptyMap())
+  "private_actions_open" -> roomEvent("live_private_gift_btn_click",emptyMap())
+ } }
+ private val roomRequestedAt=elapsedMillis()
+ private val renderedModes=mutableSetOf<String>()
+ private var stayStarted:Long?=null
+ fun rendered(){
+  if(!valid()||state.visitId==null)return
+  val mode=if(state.privateActive)"private" else "public"
+  if(!renderedModes.add(mode))return
+  if(stayStarted==null)stayStarted=elapsedMillis()
+  roomEvent("live_room_view",mapOf("load_duration" to (elapsedMillis()-roomRequestedAt).coerceAtLeast(0)))
+  roomEvent("live_room_anchor_expose",mapOf("anchor_name" to state.name,"online_count" to state.audience))
+ }
+ fun leaveFact(type:String){val start=stayStarted?:return;stayStarted=null;roomEvent("live_leave",mapOf("stay_duration" to (elapsedMillis()-start).coerceAtLeast(0),"leave_type" to type))}
+ fun closeClicked(){roomEvent("live_close_room_click",mapOf("stay_duration" to (stayStarted?.let{elapsedMillis()-it}?:0L).coerceAtLeast(0)))}
+ fun giftSelected(id:String,availableBalance:Long?=null){if(!valid()||state.busy)return;val gift=state.gifts.firstOrNull{it.id==id}?:return
+  val event=if(gift.scope=="private") {if(state.privateActive)"live_private_gift_click"else"live_private_gift_click_normal_room"}else"live_public_gift_click"
+  roomEvent(event,mapOf("gift_id" to id,"gift_cost" to gift.price) + (availableBalance?.takeIf{it>=0}?.let{mapOf("user_coin" to it)} ?: emptyMap()))
+  if(gift.scope!="private"||state.privateActive)observeBalance(if(state.privateActive)"private_gift"else"public_gift",gift.price,availableBalance)
+ }
  private fun quoteProperties():Map<String,Any> = quoteRaw?.let{q->buildMap {
   for((target,key) in listOf("minute_price" to "minute_price","initial_minutes" to "initial_minutes","time_cost" to "time_cost","gift_cost" to "gift_cost","diamond_cost" to "total"))
    if(q.has(key)&&q.opt(key) is Number)put(target,q.getLong(key))
   put("price_source","server_quote")
  }}?:emptyMap()
  private fun privateResult(status:String,request:String?=privateRequestId,extra:Map<String,Any> = emptyMap()) {
-  request?:return;roomEvent("live_private_result",quoteProperties()+mapOf("request_id" to request,"status" to status)+extra,"live_private:$request:$status")
+  request?:return;Unit
  }
  private fun playbackEvent(target:LiveMediaTarget,status:String) {
   if(!valid())return
   val private=state.privateActive
   val identity=if(private)"${target.instanceId}:$status" else "${target.version}:$status"
-  if(!private&&!playbackEvents.add(identity))return
-  if(status=="started"&&target.clipSource=="routine"&&(!private||currentInstanceBody?.optString("source")=="routine"))roomEvent("live_normal_video_play",mapOf("play_position" to ((positions[target.version]?:target.startPositionMillis)/1000.0)))
-  val giftId=target.giftId ?: if(private)currentInstanceBody?.optString("gift_id") else currentAction?.optString("gift_id")
-  val isGift=if(private)currentInstanceBody?.optString("source")=="gift" else !giftId.isNullOrBlank()
-  if(isGift&&status in setOf("started","completed"))roomEvent(if(status=="started")"live_gift_video_play"else"live_gift_video_complete",buildMap{put("video_id",target.assetId);giftId?.takeIf{it.isNotBlank()}?.let{put("gift_id",it)};put("video_trigger_type",if(private)"private_gift"else"public_gift");if(status=="completed")positions[target.version]?.let{put("video_duration",it/1000.0)}},if(private)"gift_video:${state.sessionId}:${target.instanceId}:$status"else null)
-  roomEvent("live_playback",buildMap {
-   put("status",status);put("clip_source",if(private)currentInstanceBody?.optString("source")?.takeIf{it in setOf("routine","gift","action")}?:"routine" else target.clipSource)
-   target.instanceId?.let{put("play_instance_id",it)};target.assetId.takeIf(String::isNotBlank)?.let{put("asset_version_id",it)}
-   if(private)privateRequestId?.let{put("request_id",it)}
-  },if(private)"live_playback:${state.sessionId}:${target.instanceId}:$status"else null)
+  if(!playbackEvents.add(identity))return
+  val clip=target.clipSource
+  if(status=="started" && clip=="routine") roomEvent("live_normal_video_play",mapOf("play_position" to target.startPositionMillis/1000.0),"live_native:${state.visitId}:${state.sessionId}:$identity")
+  if(clip=="gift") {
+   val giftId=target.giftId
+   if(status=="started"&&giftId!=null)roomEvent("live_gift_video_play",mapOf("gift_id" to giftId,"video_id" to target.assetId,"trigger_video_id" to target.assetId,"video_trigger_type" to if(private)"private_gift"else"public_gift"),"live_native:${state.visitId}:${state.sessionId}:$identity")
+   if(status=="completed")roomEvent("live_gift_video_complete",mapOf<String,Any>("video_id" to target.assetId) + (nativeDurations.seconds(target.version)?.let{mapOf("video_duration" to it)}?:emptyMap()),"live_native:${state.visitId}:${state.sessionId}:$identity")
+  }
  }
  private fun requestFailure(e:Exception):String=when {
   e is LiveServiceException&&liveReliableRejection(e)&&(e.httpStatus==402||e.code=="INSUFFICIENT_BALANCE")->"insufficient"
@@ -123,13 +173,13 @@ internal class LiveRoomController(
    roomId=data.getString("room_id");clock(data);val visit=data.getString("visit_id");require(visit.isNotBlank())
    routineRevision=if(data.has("routine_revision"))LiveParsers.number(data,"routine_revision")else 0;publicRoutines=data.optJSONArray("routine_assets")?:JSONArray();routines=publicRoutines
    state=state.copy(visitId=visit,audience=data.optJSONObject("audience")?.optLong("display_count")?:0,phase=LiveRoomPhase.PUBLIC)
-   roomEvent("live_room_enter_result",mapOf("status" to "success","room_id" to roomId.orEmpty(),"routine_count" to publicRoutines.length().toLong()),"live_enter:$visit")
+   Unit
    heartbeat();startHeartbeat();startNotifications();startPolling()
    lock.withLock{snapshot();refreshQueue();nextRoutine()}
   }catch(c:CancellationException){throw c}catch(e:Exception){
    if(state.visitId==null){
     val status=if(e is LiveServiceException&&liveReliableRejection(e)&&e.code in setOf("LIVE_DISABLED","LIVE_DRAINING"))"rejected"else"unknown"
-    roomEvent("live_room_enter_result",mapOf("status" to status),"live_enter:$visitKey:$status")
+    Unit
    }
    if(live)state=state.copy(phase=LiveRoomPhase.ERROR,error=e.message?:"Unable to enter live room")
   }
@@ -187,7 +237,7 @@ internal class LiveRoomController(
    }
    val events=data.getJSONArray("events");val next=data.getLong("next_seq")-1;require(next>=previous);val messages=state.messages.toMutableList()
    for(i in 0 until events.length()){val e=events.getJSONObject(i);require(e.getString("room_id")==roomId&&e.getInt("payload_version")==1);require(e.getLong("seq")>previous&&e.getLong("seq")<=next);val payload=e.optJSONObject("payload")?:continue;val session=payload.optString("session_id");if(state.privateActive&&session!=state.sessionId)continue;if(!state.privateActive&&session.isNotBlank())continue
-    val kind=e.optString("kind");if(kind=="private_ended"&&session==state.sessionId){requestPrivateStop();return}
+    val kind=e.optString("kind");if(kind in setOf("gift_play","public_action"))giftEventMetadata[e.getString("event_id")]=payload;if(kind=="private_ended"&&session==state.sessionId){runout(session,payload.optString("reason"));requestPrivateStop();return}
     if(kind=="gift_play"&&e.optString("audience")=="owner"&&session==state.sessionId){val event=e.getString("event_id");pendingGiftEvents[event]=payload;if(event in requestedGifts)playGift(event,payload)}
     val eventId=e.getString("event_id");val messageId=payload.optString("message_id").takeIf{it.isNotBlank()}
     if(messages.any{it.id==eventId||(messageId!=null&&it.messageId==messageId)})continue
@@ -271,7 +321,7 @@ internal class LiveRoomController(
      val instance=data.getJSONObject("instance");val cached=preparedActions[instance.getString("event_id")]
      if(cached!=null&&instance.getString("status")=="authorized"&&cached.first.getString("asset_version_id")==instance.getString("asset_version_id")&&mediaPreparer?.exists(cached.second)==true&&elapsedMillis()<cached.first.getLong("local_deadline")&&serverNow()<liveTime(instance.getString("expires_at"))){
       currentAction=instance
-      state=state.copy(media=LiveMediaTarget(cached.second,++version,instance.getString("play_instance_id"),assetId=instance.getString("asset_version_id"),startDeadline=minOf(cached.first.getLong("local_deadline"),liveDeadline(elapsedMillis(),liveTimestamp(serverNow()),instance.getString("expires_at"))),clipSource="action"))
+      state=state.copy(media=LiveMediaTarget(cached.second,++version,instance.getString("play_instance_id"),assetId=instance.getString("asset_version_id"),startDeadline=minOf(cached.first.getLong("local_deadline"),liveDeadline(elapsedMillis(),liveTimestamp(serverNow()),instance.getString("expires_at"))),clipSource=if(giftVideo(instance.getString("event_id"),instance)!=null)"gift"else"action",giftId=giftVideo(instance.getString("event_id"),instance),durationMillis=cached.first.optLong("duration_ms").takeIf{it>0}))
       return
      }else publicProgressFor(instance,"not_started")
     }
@@ -287,17 +337,30 @@ internal class LiveRoomController(
   publicFactSuccess+=identity
  }
  private suspend fun publicProgress(status:String){currentAction?.let{publicProgressFor(it,status)}}
- private suspend fun playGift(event:String,payload:JSONObject){val mode=privateMode;val session=state.sessionId?:return;if(event !in requestedGifts||!privatePublication(session,mode))return;val key="$opPrefix:gift-instance:$event";val body=store.read(key)?.let(::JSONObject)?:JSONObject().put("asset_version_id",payload.getString("asset_version_id")).put("source","gift").put("client_instance_id",clientId).put("authorization_event_id",payload.getString("authorization_event_id")).put("idempotency_key",UUID.randomUUID().toString());store.save(key,body.toString());val instance=req("POST","/visual-live/private/sessions/${path(session)}/play-instances",body);require(LiveParsers.string(instance,"asset_version_id")==body.getString("asset_version_id"));LiveParsers.timestamp(LiveParsers.string(instance,"issued_at"));val media=req("GET","/visual-live/media/${path(instance.getString("media_grant"))}");val deadline=minOf(sessionDeadline,liveDeadline(elapsedMillis(),liveTimestamp(serverNow()),instance.getString("valid_until")),liveDeadline(elapsedMillis(),liveTimestamp(serverNow()),media.getString("expires_at")));val url=mediaPreparer?.prepare(media.getString("url"))?:return;if(!privatePublication(session,mode)||elapsedMillis()>=deadline)return;currentInstanceBody=body;currentPrivateGrant=instance.getString("media_grant");requestedGifts.remove(event);state=state.copy(media=LiveMediaTarget(url,++version,instance.getString("play_instance_id"),deadline,payload.getString("asset_version_id"),blurSwitch=true,clipSource="gift",giftId=payload.optString("gift_id").takeIf{it.isNotBlank()}))
+ private suspend fun playGift(event:String,payload:JSONObject){val mode=privateMode;val session=state.sessionId?:return;if(event !in requestedGifts||!privatePublication(session,mode))return;val key="$opPrefix:gift-instance:$event";val body=store.read(key)?.let(::JSONObject)?:JSONObject().put("asset_version_id",payload.getString("asset_version_id")).put("source","gift").put("client_instance_id",clientId).put("authorization_event_id",payload.getString("authorization_event_id")).put("idempotency_key",UUID.randomUUID().toString());store.save(key,body.toString());val instance=req("POST","/visual-live/private/sessions/${path(session)}/play-instances",body);require(LiveParsers.string(instance,"asset_version_id")==body.getString("asset_version_id"));LiveParsers.timestamp(LiveParsers.string(instance,"issued_at"));val media=req("GET","/visual-live/media/${path(instance.getString("media_grant"))}");val deadline=minOf(sessionDeadline,liveDeadline(elapsedMillis(),liveTimestamp(serverNow()),instance.getString("valid_until")),liveDeadline(elapsedMillis(),liveTimestamp(serverNow()),media.getString("expires_at")));val url=mediaPreparer?.prepare(media.getString("url"))?:return;if(!privatePublication(session,mode)||elapsedMillis()>=deadline)return;currentInstanceBody=body;currentPrivateGrant=instance.getString("media_grant");requestedGifts.remove(event);state=state.copy(media=LiveMediaTarget(url,++version,instance.getString("play_instance_id"),deadline,payload.getString("asset_version_id"),blurSwitch=true,clipSource="gift",giftId=giftVideo(event,payload),durationMillis=payload.optLong("duration_ms").takeIf{it>0}))
  }
- fun openGifts(private:Boolean=false,userInitiated:Boolean=true){if(userInitiated&&valid()&&!state.busy)roomEvent(if(private)"live_private_gift_btn_click"else"live_gift_btn_click",emptyMap());if(userInitiated&&valid()&&!state.busy&&state.phase !in setOf(LiveRoomPhase.ENDING,LiveRoomPhase.ENDED))feature(if(private)"private_actions_open"else"gifts_open");state=state.copy(giftPanelVisible=true);runAction{val scopeName=if(private)"private" else "public";val data=req("GET","/visual-live/personas/${path(personaId)}/gifts?scope=$scopeName");val rows=parseGifts(data,scopeName).toMutableList();if(!private){try{rows+=parseGifts(req("GET","/visual-live/personas/${path(personaId)}/gifts?scope=private"),"private")}catch(c:CancellationException){throw c}catch(_:Exception){}}
+ fun openGifts(private:Boolean=false,userInitiated:Boolean=true){if(userInitiated&&valid()&&!state.busy&&state.phase !in setOf(LiveRoomPhase.ENDING,LiveRoomPhase.ENDED))feature(if(private)"private_actions_open"else"gifts_open");state=state.copy(giftPanelVisible=true);runAction{val scopeName=if(private)"private" else "public";val data=req("GET","/visual-live/personas/${path(personaId)}/gifts?scope=$scopeName");val rows=parseGifts(data,scopeName).toMutableList();if(!private){try{rows+=parseGifts(req("GET","/visual-live/personas/${path(personaId)}/gifts?scope=private"),"private")}catch(c:CancellationException){throw c}catch(_:Exception){}}
  rememberGiftIcons(rows);state=state.copy(gifts=rows)}}
  private fun parseGifts(data:JSONObject,scopeName:String):List<LiveGiftRow> =LiveParsers.gifts(data,scopeName).map{LiveGiftRow(it.id,it.name,it.price,it.scope,it.icon)}
+ private var quoteBalance:Long?=null
+ /** Restore only the original quote. Pending intents never borrow a new quote or price. */
+ private fun showOriginalPrivateQuote():Boolean {
+  val raw=quoteRaw ?: runCatching{store.read("$opPrefix:quote")?.let(::JSONObject)}.getOrNull()
+  val parsed=raw?.let{runCatching{LiveParsers.quote(it)}.getOrNull()}
+  val quote=parsed?.let{LiveQuoteState(it.quoteId,it.minutePrice,it.initialMinutes,it.total,it.expiresAt)} ?: state.quote
+  privatePageAuthorized=false
+  quoteRaw=raw
+  state=state.copy(quote=quote,phase=if(quote!=null)LiveRoomPhase.QUOTE else LiveRoomPhase.PUBLIC,
+   requiresRecharge=false,giftPanelVisible=false,error=if(quote==null)"Live quote unavailable"else null)
+  return quote!=null
+ }
  fun openQuote(availableBalance:Long?=null){
   if(valid()&&!state.busy&&state.phase !in setOf(LiveRoomPhase.ENDING,LiveRoomPhase.ENDED))feature("private_open")
   if(privateUnavailableKnown&&valid()){
    state=state.copy(privateUnavailableNotice=true,giftPanelVisible=false,gifts=emptyList(),quote=null,error=null)
    return
   }
+  if(confirmBody!=null && valid() && !state.busy){quoteBalance=availableBalance?.takeIf{it>=0};showOriginalPrivateQuote();return}
   runAction{
   // A new private operation cannot overwrite a prior session's final facts or unresolved gift.
   check(state.sessionId==null&&!state.privateActive)
@@ -305,19 +368,19 @@ internal class LiveRoomController(
   confirmBody=null;confirmationAttempted=false;intentId=null;privatePageAuthorized=false;privateRequestId=null
   store.remove("$opPrefix:confirm-state")
   val data=try{req("POST","/visual-live/private/quotes",JSONObject().put("persona_id",personaId)).also{LiveParsers.quote(it);require(it.getInt("initial_minutes")==3)}}
-  catch(c:CancellationException){throw c}catch(e:Exception){if(valid())roomEvent("live_private_quote_result",mapOf("status" to "failed"));throw e}
+  catch(c:CancellationException){throw c}catch(e:Exception){if(valid())Unit;throw e}
   currentCoroutineContext().ensureActive();if(!valid())return@runAction
   val quote=LiveParsers.quote(data)
   quoteRaw=data
-  roomEvent("live_private_quote_result",quoteProperties()+mapOf("status" to "success"))
-  if(availableBalance!=null&&availableBalance>=0)roomEvent("live_balance_check",mapOf("scene_type" to "enter_private_room","need_coin" to quote.total,"user_coin" to availableBalance,"coin_balance_status" to if(availableBalance>=quote.total)"sufficient"else"insufficient"))
-  if(availableBalance!=null && availableBalance>=0 && availableBalance<quote.total){
-   roomEvent("live_redirect_coin_shop",mapOf("scene_type" to "enter_private_room","need_coin" to quote.total,"gap_coin" to (quote.total-availableBalance)))
-   state=state.copy(quote=null,phase=LiveRoomPhase.PUBLIC,requiresRecharge=true,error=null)
-  }else state=state.copy(quote=LiveQuoteState(quote.quoteId,quote.minutePrice,quote.initialMinutes,quote.total,quote.expiresAt),phase=LiveRoomPhase.QUOTE,requiresRecharge=false)
+  quoteBalance=availableBalance?.takeIf{it>=0}
+  state=state.copy(quote=LiveQuoteState(quote.quoteId,quote.minutePrice,quote.initialMinutes,quote.total,quote.expiresAt),phase=LiveRoomPhase.QUOTE,requiresRecharge=false)
  }}
- fun dismissQuote(){roomEvent("live_private_pop_cancel",mapOf("anchor_name" to state.name));if(confirmBody==null)state=state.copy(quote=null,phase=LiveRoomPhase.PUBLIC)}
- fun confirmPrivate(){roomEvent("live_private_pop_confirm",buildMap{put("anchor_name",state.name);state.quote?.let{put("fee_3min",it.total)}});privatePageAuthorized=true;runAction{if(confirmBody==null){
+ fun dismissQuote(){roomEvent("live_private_pop_cancel",mapOf("anchor_name" to state.name));privatePageAuthorized=false;state=state.copy(phase=LiveRoomPhase.PUBLIC,quote=null,requiresRecharge=false)}
+ fun confirmPrivate(availableBalance:Long?=quoteBalance){if(!valid()||state.busy||state.phase!=LiveRoomPhase.QUOTE)return;roomEvent("live_private_pop_confirm",buildMap<String,Any>{put("anchor_name",state.name);state.quote?.let{put("fee_3min",it.total)}})
+  val need=state.quote?.total ?: return
+  observeBalance("enter_private_room",need,availableBalance)
+  if(availableBalance!=null&&availableBalance>=0&&availableBalance<need){privatePageAuthorized=false;state=state.copy(requiresRecharge=true);return}
+  privatePageAuthorized=true;runAction{if(confirmBody==null){
   require(store.keys().none{it.endsWith(":gift")||it.endsWith(":report-session")||it.endsWith(":stopping")||it.endsWith(":session")}){"Previous live operation is still unresolved"}
 val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expires_at")));val body=JSONObject().put("quote_id",q.getString("quote_id")).put("visit_id",state.visitId).put("client_instance_id",clientId).put("confirmed",true).put("idempotency_key",UUID.randomUUID().toString());confirmBody=body};privateRequestId=confirmBody?.getString("idempotency_key")?.let(::liveRequestId);heartbeat();state=state.copy(phase=LiveRoomPhase.CONFIRMING);confirmOriginal()}}
  private fun adoptPrivateUnavailable(body:JSONObject):Boolean {
@@ -333,8 +396,10 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
  private suspend fun confirmOriginal(){val mode=privateMode;val body=confirmBody?:return
   if(adoptPrivateUnavailable(body))return
   privateRequestId=liveRequestId(body.getString("idempotency_key"))
+  val acceptedQuote=quoteRaw ?: store.read("$opPrefix:quote")?.let(::JSONObject)
   val firstAttempt=!confirmationAttempted&&intentId==null&&state.sessionId==null&&
    store.read("$opPrefix:confirm")==null&&store.read("$opPrefix:confirm-state")==null
+  val chargeContext=originalLivePrivateContext(store,opPrefix,body,analyticsProperties().takeIf{firstAttempt})
   quoteRaw?.let{store.save("$opPrefix:quote",it.toString())}
   store.save("$opPrefix:confirm",body.toString())
   store.save("$opPrefix:confirm-state",JSONObject().put("key",body.getString("idempotency_key")).put("status","attempted").toString())
@@ -356,11 +421,18 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
   val acceptedIntent=LiveParsers.intent(data)
   privateResult(acceptedIntent.status,extra=buildMap{if(data.has("shortfall"))put("shortfall",acceptedIntent.shortfall);acceptedIntent.session?.let{put("live_session_id",it.id);put("room_mode","private")}})
   intentId=data.getString("intent_id");store.save("$opPrefix:intent",intentId!!)
-  when(data.getString("status")){"waiting_funds"->state=state.copy(phase=LiveRoomPhase.WAITING_FUNDS,requiresRecharge=privatePageAuthorized);"completed"->{val session=data.getJSONObject("session");if(mode!=privateMode||!privatePageAuthorized||!valid()){finishLiveClosure(gateway,store,opPrefix,session.getString("id"),JSONArray(),analytics,analyticsProperties());return};applySession(session);confirmBody=null;store.remove("$opPrefix:confirm");state=state.copy(quote=null,requiresRecharge=false);if(!state.privateActive){state=state.copy(phase=LiveRoomPhase.SWITCHING);delay(2000);if(valid()&&privatePageAuthorized&&privateMode==mode&&state.sessionId==session.getString("id")){publicModeReset();publicBookmark=routineIndex;activeSince=elapsedMillis();startedEntries=JSONArray();started.clear();routines=session.getJSONArray("routine_assets");routineIndex=0;state=state.copy(privateActive=true,phase=LiveRoomPhase.PRIVATE,messages=emptyList(),media=null,elapsedSeconds=0);nextRoutine()}}};"cancelled","expired"->{confirmBody=null;state=state.copy(phase=LiveRoomPhase.PUBLIC,requiresRecharge=false);store.remove("$opPrefix:confirm")};else->error("Invalid intent status")}
+  when(data.getString("status")){"waiting_funds"->state=state.copy(phase=LiveRoomPhase.WAITING_FUNDS,requiresRecharge=privatePageAuthorized);"completed"->{val session=data.getJSONObject("session");recordPrivateAmount(session,body,acceptedQuote,chargeContext,data);if(mode!=privateMode||!privatePageAuthorized||!valid()){finishLiveClosure(gateway,store,opPrefix,session.getString("id"),JSONArray(),analytics,analyticsProperties());return};applySession(session);confirmBody=null;store.remove("$opPrefix:confirm");state=state.copy(quote=null,requiresRecharge=false);if(!state.privateActive){state=state.copy(phase=LiveRoomPhase.SWITCHING);delay(2000);if(valid()&&privatePageAuthorized&&privateMode==mode&&state.sessionId==session.getString("id")){publicModeReset();publicBookmark=routineIndex;activeSince=elapsedMillis();startedEntries=JSONArray();started.clear();routines=session.getJSONArray("routine_assets");routineIndex=0;state=state.copy(privateActive=true,phase=LiveRoomPhase.PRIVATE,messages=emptyList(),media=null,elapsedSeconds=0);nextRoutine()}}};"cancelled","expired"->{confirmBody=null;state=state.copy(phase=LiveRoomPhase.PUBLIC,requiresRecharge=false);store.remove("$opPrefix:confirm")};else->error("Invalid intent status")}
  }
  private fun publicModeReset(){privateMode++}
- private fun applySession(data:JSONObject){val parsed=LiveParsers.session(data);require(parsed.status=="active");clock(data);val id=data.getString("id");require(state.sessionId==null||state.sessionId==id);sessionDeadline=liveDeadline(elapsedMillis(),data.getString("server_time"),data.getString("paid_until"));store.save("$opPrefix:session",id);state=state.copy(sessionId=id)}
- private suspend fun syncSession(){val mode=privateMode;val id=state.sessionId?:return;if(!privatePublication(id,mode))return;val data=req("GET","/visual-live/private/sessions/${path(id)}");if(!privatePublication(id,mode))return;require(data.getString("id")==id);if(data.getString("status")!="active"){requestPrivateStop();return};applySession(data)
+ private fun applySession(data:JSONObject){val parsed=LiveParsers.session(data);require(parsed.status=="active");clock(data);val id=data.getString("id");require(state.sessionId==null||state.sessionId==id);
+  recordPrivateAmount(data)
+  sessionDeadline=liveDeadline(elapsedMillis(),data.getString("server_time"),data.getString("paid_until"));store.save("$opPrefix:session",id);state=state.copy(sessionId=id)}
+ private fun recordPrivateAmount(data:JSONObject, original:JSONObject?=null, quote:JSONObject?=null,
+  context:Map<String,Any> = analyticsProperties(), debitData:JSONObject?=null) {
+  amountFacts=recordLivePrivateAmount(store,opPrefix,data.getString("id"),analytics,context,
+   original,quote,data.takeIf{original!=null},debitData)
+ }
+ private suspend fun syncSession(){val mode=privateMode;val id=state.sessionId?:return;if(!privatePublication(id,mode))return;val data=req("GET","/visual-live/private/sessions/${path(id)}");if(!privatePublication(id,mode))return;require(data.getString("id")==id);if(data.getString("status")!="active"){runout(id,data.optString("reason"));requestPrivateStop();return};applySession(data)
   val target=(state.media?:expiredTarget)?.takeIf{it.instanceId!=null}?:return
   val original=currentInstanceBody?:return
   val instance=req("POST","/visual-live/private/sessions/${path(id)}/play-instances",original)
@@ -380,10 +452,13 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
  }
  fun rechargeSettled(){if(!valid())return;state=state.copy(requiresRecharge=false);val source=rechargeGiftScope;rechargeGiftScope=null
  if(source!=null&&(source!="private"||state.privateActive)){openGifts(source=="private",false);return}
- runAction{if(confirmBody!=null)confirmOriginal();else if(state.sessionId!=null)syncSession()}
+ if(confirmBody!=null || (state.sessionId==null && quoteRaw!=null)){quoteBalance=null;showOriginalPrivateQuote();return}
+ if(state.sessionId!=null)runAction{syncSession()}
  }
  fun sendGift(id:String){
   val gift=state.gifts.firstOrNull{it.id==id}?:return
+  val giftScene=if(state.privateActive)"private_gift"else"public_gift"
+  if(rechargeContext?.scene!=giftScene || rechargeContext?.need!=gift.price)rechargeContext=LiveRechargeContext(giftScene,gift.price,null)
   if(gift.scope=="private"&&!state.privateActive){openQuote();return}
   runAction{
    val mode=privateMode;val originSession=state.sessionId
@@ -395,20 +470,21 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
     require(saved.getJSONObject("body").getString("gift_id")==id){"Retry the original unresolved gift first"}
    }
    val body=saved?.getJSONObject("body")?:JSONObject().put("gift_id",id).put("idempotency_key",UUID.randomUUID().toString()).apply{state.sessionId?.let{put("session_id",it)}}
-   val pending=saved?:JSONObject().put("visit",state.visitId).put("session",state.sessionId.orEmpty()).put("body",body).put("name",gift.name).put("price",gift.price).put("icon",gift.icon?:JSONObject.NULL)
+   val pending=saved?:JSONObject().put("visit",state.visitId).put("session",state.sessionId.orEmpty()).put("body",body).put("name",gift.name).put("price",gift.price).put("icon",gift.icon?:JSONObject.NULL).put("analytics_context",JSONObject(analyticsProperties()))
    store.save(key,pending.toString())
-   val eventContext=analyticsProperties()
+   val eventContext=liveScalarContext(pending.optJSONObject("analytics_context"))
    val digest=liveRequestId(body.getString("idempotency_key"))
    val giftProperties=mapOf<String,Any>("request_id" to digest,"gift_id" to id,"diamond_cost" to pending.getLong("price"),"price_source" to "catalog_quote","is_retry" to (saved!=null))
+   roomEvent("live_gift_send_click",mapOf("gift_id" to id,"gift_cost" to gift.price),context=eventContext)
    var receiptAccepted=false
    try{
-    roomEvent("live_gift_send_click",mapOf("gift_id" to id,"gift_cost" to gift.price),context=eventContext)
     val data=req("POST","/visual-live/visits/${path(state.visitId!!)}/gifts",body)
     LiveParsers.string(data,"charge_id");LiveParsers.string(data,"event_id")
     receiptAccepted=true
-    roomEvent("live_gift_send_success",buildMap{put("gift_id",id);put("charge_id",data.getString("charge_id"));put("request_id",digest);if(data.opt("cost_coin") is Number)put("cost_coin",data.getLong("cost_coin"));if(data.opt("gift_cost") is Number)put("gift_cost",data.getLong("gift_cost"));data.optString("trigger_video_id").takeIf{it.isNotBlank()}?.let{put("trigger_video_id",it)}},"live_gift_sheet:$digest:success",eventContext)
-    roomEvent("live_gift_result",giftProperties+mapOf("status" to "accepted","charge_id" to data.getString("charge_id")),"live_gift:$digest:accepted",eventContext)
-    store.save("$opPrefix:gift-receipt:${body.getString("idempotency_key")}",JSONObject(pending.toString()).put("response",data).toString())
+    acceptedGiftEvents[data.getString("event_id")]=body.getString("gift_id") to data.getString("charge_id")
+    val receiptKey="$opPrefix:gift-receipt:${body.getString("idempotency_key")}"
+    if(store.read(receiptKey)==null)store.save(receiptKey,JSONObject(pending.toString()).put("response",data).put("analytics_context",JSONObject(eventContext)).toString())
+    recordLiveGiftReceipt(store,receiptKey,analytics)
     store.remove(key)
     if(!valid()||privateMode!=mode||state.sessionId!=originSession)return@runAction
     giftIcons[gift.scope to body.getString("gift_id")]=pending.optString("icon").takeIf{it.isNotBlank()&&it!="null"}
@@ -421,8 +497,7 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
     }
     snapshot()
    }catch(c:CancellationException){throw c}catch(e:Exception){
-    if(!receiptAccepted&&requestFailure(e)!="unknown")roomEvent("live_gift_send_fail",mapOf("gift_id" to id,"request_id" to digest,"error_code" to requestFailure(e),"error_msg" to requestFailure(e)),context=eventContext)
-    if(!receiptAccepted)roomEvent("live_gift_result",giftProperties+mapOf("status" to if(requestFailure(e)=="unknown")"unknown"else"rejected","fail_reason" to requestFailure(e)),context=eventContext)
+    if(!receiptAccepted&&requestFailure(e)!="unknown")roomEvent("live_gift_send_fail",mapOf("gift_id" to id,"error_code" to requestFailure(e),"error_msg" to "gift_rejected"),context=eventContext)
     if(e is LiveServiceException&&(e.httpStatus==402||e.code=="INSUFFICIENT_BALANCE")&&e.httpStatus!=408&&e.httpStatus<500){store.remove(key);rechargeGiftScope=gift.scope;state=state.copy(requiresRecharge=true,gifts=emptyList(),giftPanelVisible=false)}
     throw e
    }
@@ -433,11 +508,10 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
   val body=store.read(key)?.let(::JSONObject)?:JSONObject().put("text",text.trim()).put("idempotency_key",UUID.randomUUID().toString()).apply{state.sessionId?.let{put("session_id",it)}}
   store.save(key,body.toString())
   val digest=liveRequestId(body.getString("idempotency_key"));val eventContext=analyticsProperties()
-  val props=mapOf<String,Any>("request_id" to digest,"text_length" to body.getString("text").length.toLong())
+  val props=mapOf<String,Any>("request_id" to digest,"danmaku_len" to body.getString("text").length.toLong())
   val data=try{req("POST","/visual-live/visits/${path(state.visitId!!)}/messages",body).also{require(it.getString("message_id").isNotBlank())}}
-   catch(c:CancellationException){throw c}catch(e:Exception){roomEvent("live_comment_result",props+mapOf("status" to "unknown"),context=eventContext);throw e}
-  roomEvent(if(state.privateActive)"live_private_danmaku_send"else"live_danmaku_send",mapOf("danmaku_len" to body.getString("text").length,"send_result" to "success"),"danmaku:$digest",eventContext)
-  roomEvent("live_comment_result",props+mapOf("status" to "accepted"),"live_comment:$digest:accepted",eventContext)
+   catch(c:CancellationException){throw c}catch(e:Exception){if(requestFailure(e)!="unknown")roomEvent(if(state.privateActive)"live_private_danmaku_send"else"live_danmaku_send",props+mapOf("send_result" to "fail"),context=eventContext);throw e}
+  roomEvent(if(state.privateActive)"live_private_danmaku_send"else"live_danmaku_send",props+mapOf("send_result" to "success"),"live_comment:$digest:success",eventContext)
   val messageId=data.getString("message_id");val eventId=data.optString("event_id").takeIf{it.isNotBlank()}?:messageId
   val ownMessage=LiveChatMessage(eventId,"",body.getString("text"),own=true,messageId=messageId)
   val messages=state.messages.filterNot{it.id==eventId||it.messageId==messageId}+ownMessage
@@ -488,7 +562,7 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
   }
   if(!valid()||state.phase!=LiveRoomPhase.PRIVATE||elapsedMillis()>=target.deadline||instance in started)return
   state.sessionId?.let { session ->
-   if(privateEnterEvents.add(session))roomEvent("live_private_room_enter",emptyMap(),"live_private_room_enter:$session")
+   if(privateEnterEvents.add(session))roomEvent("live_private_room_enter",buildMap<String,Any>{amountFacts?.takeIf{it.sessionId==session && it.snapshot!=null}?.let{facts->put("request_id",facts.requestId);put("consume_id",facts.consumeId);put("prepay_coin",facts.prepay);put("cost_coin",facts.prepay);putAll(facts.snapshot!!.properties());put("debit_confirmed",true)}},"private_enter:$visitKey:$session")
   }
   playbackEvent(target,"started")
   // This callback is the native fact boundary. Commit synchronously before any end can freeze the tail.
@@ -502,6 +576,10 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
    if(!valid()||state.phase!=LiveRoomPhase.PRIVATE||state.sessionId!=session)return@withLock
    try{report(false)}catch(c:CancellationException){throw c}catch(e:Exception){state=state.copy(error=e.message)}
   }}
+ }
+ private val nativeDurations=LiveNativeDurationFacts()
+ fun mediaDuration(version:Long,millis:Long){
+  nativeDurations.record(version,millis,state.media?.version,valid())
  }
  fun mediaEnded(version:Long){if(state.media?.version!=version||!valid())return
   state.media?.let{playbackEvent(it,"completed")}
@@ -528,9 +606,6 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
   // Final facts are retained by finishLiveClosure until both ACK and remote end are durably confirmed.
  }
  fun toggleMute(){state=state.copy(muted=!state.muted);roomEvent("live_mute_click",mapOf("mute_status" to if(state.muted)"on"else"off"))}
- fun closeClicked(){roomEvent("live_close_room_click",mapOf("stay_duration" to (elapsedMillis()-visibleSince).coerceAtLeast(0)))}
- fun visibleLeave(type:String){roomEvent("live_leave",mapOf("leave_type" to type,"stay_duration" to (elapsedMillis()-visibleSince).coerceAtLeast(0)))}
- fun rendered(){if(state.visitId!=null){roomEvent("live_room_view",mapOf("load_duration" to (elapsedMillis()-visibleSince).coerceAtLeast(0),"source" to "live_home_feed"),"room_render:$visitKey");roomEvent("live_room_anchor_expose",mapOf("anchor_name" to state.name,"online_count" to state.audience),"room_anchor:$visitKey")}}
  fun requestEnd(){if(valid())feature("private_end_open");state=state.copy(showEndConfirmation=true)}
  fun continueWatching(){state=state.copy(showEndConfirmation=false)}
  private fun beginPrivateStop(){
@@ -570,25 +645,25 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
    startHeartbeat();startNotifications();startPolling()
   }
  }}
- fun setForeground(value:Boolean){if(foreground==value)return;foreground=value
-  if(!value)visibleLeave("app_background")else visibleSince=elapsedMillis()
+ fun setForeground(value:Boolean){if(foreground==value)return;if(!value)leaveFact("app_background")else if(state.visitId!=null)stayStarted=elapsedMillis();foreground=value
   if(!value){privatePageAuthorized=false;routineDownloads.values.forEach{if(!it.isCompleted)it.cancel()};routineDownloads.entries.removeAll{!it.value.isCompleted};mediaPreparer?.cancelDownloads();notificationJob?.cancel();mediaJob?.cancel();requestJob?.cancel();state=state.copy(media=null,showEndConfirmation=false)
    if(state.sessionId!=null)requestPrivateStop()
    else if(confirmationAttempted){pollingJob?.cancel();scope.launch{try{cancelPrivateOperation()}catch(c:CancellationException){throw c}catch(e:Exception){if(live)state=state.copy(error=e.message)}}}
   }else if(live&&state.visitId!=null){startNotifications();scope.launch{try{lock.withLock{heartbeat();if(state.sessionId!=null)syncSession();snapshot();if(!state.privateActive)refreshQueue();nextRoutine()}}catch(e:Exception){if(live)state=state.copy(error=e.message)}}}
  }
  fun dismissRecharge(){rechargeDismissed()}
- fun rechargeDismissed(){if(state.phase==LiveRoomPhase.WAITING_FUNDS){cancelPrivate();return};state=state.copy(requiresRecharge=false);val original=rechargeGiftScope;rechargeGiftScope=null;if(original!=null&&valid()&&(original!="private"||state.privateActive))openGifts(original=="private",false)}
+ fun rechargeDismissed(){openedRechargeContext=null;if(state.phase==LiveRoomPhase.WAITING_FUNDS){cancelPrivate();return};state=state.copy(requiresRecharge=false);val original=rechargeGiftScope;rechargeGiftScope=null;if(original!=null&&valid()&&(original!="private"||state.privateActive))openGifts(original=="private",false)}
  fun dismissGifts(){state=state.copy(gifts=emptyList(),giftPanelVisible=false)}
- fun cancelPrivate(){privatePageAuthorized=false;if(!live)return;requestJob?.cancel();state=state.copy(media=null,requiresRecharge=false,quote=null);if(state.sessionId!=null){requestPrivateStop();return};pollingJob?.cancel();scope.launch{try{cancelPrivateOperation();if(valid())lock.withLock{nextRoutine()}}catch(c:CancellationException){throw c}catch(e:Exception){if(live)state=state.copy(error=e.message)}}}
+ fun cancelPrivate(){openedRechargeContext=null;privatePageAuthorized=false;if(!live)return;requestJob?.cancel();state=state.copy(media=null,requiresRecharge=false,quote=null);if(state.sessionId!=null){requestPrivateStop();return};pollingJob?.cancel();scope.launch{try{cancelPrivateOperation();if(valid())lock.withLock{nextRoutine()}}catch(c:CancellationException){throw c}catch(e:Exception){if(live)state=state.copy(error=e.message)}}}
  private suspend fun cancelPrivateOperation(){
   if(state.sessionId!=null){stopPrivate();return}
   val original=confirmBody?:store.read("$opPrefix:confirm")?.let(::JSONObject)
   val request=original?.getString("idempotency_key")?.let(::liveRequestId)?:privateRequestId
-  val context=analyticsProperties()+quoteProperties()
+  val context=original?.let{originalLivePrivateContext(store,opPrefix,it)} ?: emptyMap()
+  val acceptedQuote=quoteRaw ?: store.read("$opPrefix:quote")?.let(::JSONObject)
   fun result(status:String){if(request!=null){
-   roomEvent("live_private_result",mapOf("status" to status,"request_id" to request),"live_private:$request:$status",context)
-   roomEvent("live_private_end_result",mapOf("status" to status,"request_id" to request),"live_private_end:$request:$status",context)
+   Unit
+   Unit
   }}
   try {
    if(confirmationAttempted&&original!=null){
@@ -599,12 +674,14 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
      privateResult(parsed.status,extra=buildMap{parsed.session?.let{put("live_session_id",it.id);put("room_mode","private")};if(data.has("shortfall"))put("shortfall",parsed.shortfall)})
     }
     when(data.getString("status")){
-     "completed"->{applySession(data.getJSONObject("session"));stopPrivate()}
+     "completed"->{LiveParsers.intent(data);recordPrivateAmount(data.getJSONObject("session"),original,acceptedQuote,context,data);applySession(data.getJSONObject("session"));stopPrivate()}
      "waiting_funds"->{
       val id=data.getString("intent_id")
       val cancelled=req("POST","/visual-live/private/intents/${path(id)}/cancel",JSONObject())
       if(cancelled.getString("status")=="completed"){
        val accepted=req("POST","/visual-live/private/intents",original)
+       require(LiveParsers.intent(accepted).status=="completed")
+       recordPrivateAmount(accepted.getJSONObject("session"),original,acceptedQuote,context,accepted)
        applySession(accepted.getJSONObject("session"));stopPrivate()
       }else{require(cancelled.getString("status") in setOf("cancelled","expired"));result(cancelled.getString("status"))}
      }
@@ -614,9 +691,8 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
   }catch(c:CancellationException){throw c}catch(e:Exception){result("unknown");throw e}
   confirmBody=null;confirmationAttempted=false;store.remove("$opPrefix:confirm");state=state.copy(phase=LiveRoomPhase.PUBLIC,privateActive=false,requiresRecharge=false,quote=null)
  }
- fun close(){
+ fun close(){openedRechargeContext=null;
   if(!live)return
-  if(foreground)visibleLeave("close")
   privatePageAuthorized=false;expiredTarget=null;live=false
   pollingJob?.cancel();tickerJob?.cancel();routineDownloads.values.forEach{it.cancel()};routineDownloads.clear()
   mediaPreparer?.close();heartbeatJob?.cancel();notificationJob?.cancel();job?.cancel();mediaJob?.cancel();requestJob?.cancel()
@@ -635,8 +711,8 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
      require(LiveParsers.string(original,"client_instance_id")==clientId)
      visit=LiveParsers.string(original,"visit_id");state=state.copy(visitId=visit)
     }
-    if(visit!=null){try{val result=req("POST","/visual-live/visits/${path(visit)}/leave",JSONObject());require(LiveParsers.string(result,"status")=="closed");roomEvent("live_room_leave_result",mapOf("status" to "success","visit_id" to visit),"live_leave:$visit:success")}
-     catch(c:CancellationException){throw c}catch(e:Exception){roomEvent("live_room_leave_result",mapOf("status" to "unknown","visit_id" to visit),"live_leave:$visit:unknown");throw e}}
+    if(visit!=null){try{val result=req("POST","/visual-live/visits/${path(visit)}/leave",JSONObject());require(LiveParsers.string(result,"status")=="closed");Unit}
+     catch(c:CancellationException){throw c}catch(e:Exception){Unit;throw e}}
    };needsLeaveRetry=false;return@launch}
    catch(c:CancellationException){throw c}
    catch(_:Exception){if(attempt+1<BuildConfig.LIVE_FINAL_REPORT_MAX_ATTEMPTS)delay(minOf(30_000L,1000L shl attempt))}

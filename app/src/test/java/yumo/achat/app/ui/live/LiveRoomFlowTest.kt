@@ -15,6 +15,7 @@ class LiveRoomFlowTest {
   var intentFailure:LiveServiceException?=null
   var insufficient=false
   var waiting=false
+  var quoteExpires="2030-01-01T00:00:00Z"
   var heartbeatFailures=0
   var reportFails=false
   var visitFailure=false
@@ -39,7 +40,7 @@ class LiveRoomFlowTest {
     path.endsWith("/messages")->{if(messageFailure)error("send offline");snapshotFailure=true;JSONObject().put("message_id","sent-1")}
     path.contains("/action-queue?")->JSONObject().put("generation","123e4567-e89b-12d3-a456-426614174000").put("revision",0).put("prepare",JSONArray())
     path.contains("/gifts?scope=")->{val scope=path.substringAfter("scope=");JSONObject().put("gifts",JSONArray().put(JSONObject().put("id",scope).put("name",scope).put("price",5).put("scope",scope).put("icon","https://media.example/$scope.png")).apply{if(secondPublic&&scope=="public")put(JSONObject().put("id","public-b").put("name","B").put("price",99).put("scope","public"))})}
-    path.endsWith("/quotes")->JSONObject().put("quote_id","quote").put("revision",1).put("minute_price",5).put("initial_minutes",3).put("time_cost",15).put("gift_cost",0).put("total",15).put("expires_at","2030-01-01T00:00:00Z")
+    path.endsWith("/quotes")->JSONObject().put("quote_id","quote").put("revision",1).put("minute_price",5).put("initial_minutes",3).put("time_cost",15).put("gift_cost",0).put("total",15).put("expires_at",quoteExpires)
     path.endsWith("/intents")->{blockIntent?.await();intentFailure?.let{throw it};if(waiting)JSONObject().put("status","waiting_funds").put("intent_id","intent").put("expires_at","2030-01-01T00:00:00Z") else JSONObject().put("status","completed").put("intent_id","intent").put("expires_at","2030-01-01T00:00:00Z").put("session",session())}
     path.endsWith("/gifts")->{if(ignoreGiftCancellation)withContext(NonCancellable){blockGift?.await()}else blockGift?.await();if(giftUnknown)throw LiveServiceException("HTTP_503",503);if(insufficient)throw LiveServiceException("INSUFFICIENT_BALANCE",402);JSONObject().put("charge_id","charge").put("event_id","event")}
     path.endsWith("/play-instances")->JSONObject().put("play_instance_id","instance").put("asset_version_id","asset").put("issued_at","2026-11-27T00:00:00Z").put("media_grant","grant").put("valid_until","2026-11-27T00:03:00Z")
@@ -170,15 +171,32 @@ class LiveRoomFlowTest {
    assertEquals("Bob",room.state.messages.single().name)
   }finally{scope.cancel()}
  }
- @Test fun insufficientKnownBalanceOpensRechargeWithoutConfirmingPrivate()=runBlocking {
+ @Test fun insufficientKnownBalanceRequiresPopupConfirmationBeforeRecharge()=runBlocking {
   val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
   try {
    val backend=Backend();val room=controller(backend,scope);room.enter();room.openQuote(0);delay(20)
-   assertTrue(room.state.requiresRecharge);assertNull(room.state.quote)
-   assertEquals(LiveRoomPhase.PUBLIC,room.state.phase)
+   assertFalse(room.state.requiresRecharge);assertNotNull(room.state.quote)
+   assertEquals(LiveRoomPhase.QUOTE,room.state.phase)
+   room.confirmPrivate()
+   assertTrue(room.state.requiresRecharge)
    assertFalse(backend.calls.any{it.first.endsWith("/intents")})
-   room.rechargeDismissed();assertFalse(room.state.requiresRecharge)
-   assertEquals(LiveRoomPhase.PUBLIC,room.state.phase)
+   room.rechargeSettled()
+   assertFalse(room.state.requiresRecharge);assertEquals(LiveRoomPhase.QUOTE,room.state.phase)
+   assertFalse(backend.calls.any{it.first.endsWith("/intents")})
+   room.dismissQuote();assertEquals(LiveRoomPhase.PUBLIC,room.state.phase)
+  }finally{scope.cancel()}
+ }
+ @Test fun rechargeReturnDiscardsOldInsufficientWalletUntilFreshConfirmation() {
+  val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+  try {
+   val backend=Backend().apply{waiting=true};val room=controller(backend,scope)
+   room.enter();room.openQuote(0);room.confirmPrivate()
+   assertTrue(room.state.requiresRecharge);assertFalse(backend.calls.any{it.first.endsWith("/intents")})
+   room.rechargeSettled()
+   assertEquals(LiveRoomPhase.QUOTE,room.state.phase)
+   assertFalse(backend.calls.any{it.first.endsWith("/intents")})
+   room.confirmPrivate() // No refreshed wallet yet: let the original backend decide.
+   assertEquals(1,backend.calls.count{it.first.endsWith("/intents")})
   }finally{scope.cancel()}
  }
  @Test fun insufficientServerResponseOpensRechargeWithoutIntermediateError()=runBlocking {
@@ -409,15 +427,36 @@ class LiveRoomFlowTest {
    assertEquals(1,backend.calls.count{it.first.endsWith("/gifts")})
   }finally{scope.cancel()}
  }
- @Test fun waitingConfirmationAndRechargeReconcileOriginalFrozenKey() {
+ @Test fun waitingRechargeWaitsForFreshConfirmAndReusesOriginalFrozenKey() {
   val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
   try {
-   val backend=Backend().apply{waiting=true};val room=controller(backend,scope);room.enter();room.openQuote();room.confirmPrivate();room.confirmPrivate();room.rechargeSettled()
+   val backend=Backend().apply{waiting=true};val room=controller(backend,scope)
+   room.enter();room.openQuote();room.confirmPrivate()
+   val original=backend.calls.single{it.first.endsWith("/intents")}.second!!
+   room.rechargeSettled();room.rechargeSettled()
+   assertEquals(1,backend.calls.count{it.first.endsWith("/intents")})
+   assertEquals(LiveRoomPhase.QUOTE,room.state.phase);assertFalse(room.state.requiresRecharge)
+   room.dismissQuote();room.openQuote(100)
+   assertEquals(1,backend.calls.count{it.first.endsWith("/quotes")})
+   room.confirmPrivate(100)
    val confirmations=backend.calls.filter{it.first.endsWith("/intents")}.map{it.second!!}
-   assertTrue(confirmations.size>=2)
-   assertEquals(1,confirmations.map{it.getString("idempotency_key")}.distinct().size)
-   assertEquals(1,confirmations.map{it.getString("quote_id")}.distinct().size)
+   assertEquals(2,confirmations.size)
+   assertTrue(confirmations.all{it.getString("idempotency_key")==original.getString("idempotency_key")&&it.getString("quote_id")==original.getString("quote_id")})
    assertFalse(backend.calls.any{it.first.endsWith("/resume")})
+  }finally{scope.cancel()}
+ }
+ @Test fun expiredPendingQuoteStillRequiresFreshConfirmAndReusesOriginalRequest() {
+  val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+  try {
+   var elapsed=100L;val backend=Backend().apply{waiting=true;quoteExpires="2026-11-27T00:00:01Z"}
+   val room=LiveRoomController(backend,scope,MemoryLiveOperationStore(),"persona","Name",null,elapsedMillis={elapsed})
+   room.enter();room.openQuote();room.confirmPrivate()
+   val original=backend.calls.single{it.first.endsWith("/intents")}.second!!.getString("idempotency_key")
+   elapsed+=5000;room.rechargeSettled();room.openQuote(100)
+   assertEquals(1,backend.calls.count{it.first.endsWith("/quotes")})
+   assertEquals(1,backend.calls.count{it.first.endsWith("/intents")})
+   room.confirmPrivate(100)
+   assertEquals(listOf(original,original),backend.calls.filter{it.first.endsWith("/intents")}.map{it.second!!.getString("idempotency_key")})
   }finally{scope.cancel()}
  }
  @Test fun dismissingWaitingRechargeCancelsOriginalIntentAndRevokesAutomaticEntry() {

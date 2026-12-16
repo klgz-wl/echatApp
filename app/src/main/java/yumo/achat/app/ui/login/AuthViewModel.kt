@@ -30,8 +30,9 @@ internal class AuthAttributionUi(private val runtime: AppsFlyerBackendAttributio
 }
 
 internal class AuthViewModel(application: Application) : AndroidViewModel(application) {
-    val repository = createAchatRepository(application)
     private val telemetry = yumo.achat.app.analytics.LoginTelemetry(application)
+    private val identity = yumo.achat.app.analytics.SpreadsheetIdentity.get(application)
+    val repository = createAchatRepository(application)
     val shortMenuAccess = ShortMenuAccessController(viewModelScope,loadIsB={owner ->
         if(currentMenuOwner()!=owner)throw CancellationException("Menu account changed")
         val profile=repository.userProfileSnapshot()
@@ -87,6 +88,8 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
             return null
         }
         val resumePendingAuthentication = pendingAuthenticatedSession?.epoch == session.epoch
+        telemetry.authenticated(session,false)
+        runtime?.activateProductTelemetry(session)
         onSessionReady()
         runtime?.resumeRestoredSessionAttribution()
         val result = if (resumePendingAuthentication) {
@@ -97,6 +100,7 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
         checkOperation(generation)
         pendingAuthenticatedSession = null
         bindShortMenu(result.first,result.second,sideRevision)
+        telemetry.entered(result.first,result.second.isNew)
         return result
     }
 
@@ -108,7 +112,6 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
 
     private suspend fun submit(account: String?, password: String?, onAuthFlowStart: () -> Unit): Pair<AuthSession, UserProfile> {
         val generation = operationGeneration
-        telemetry.start(account == null)
         return try {
             submitOwned(account, password, onAuthFlowStart, generation)
         } catch (error: Exception) {
@@ -117,7 +120,13 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
                 checkOperation = { checkOperation(generation) },
                 savedSession = repository::savedSession,
             )
-            if (error !is CancellationException && pendingAuthenticatedSession == null) telemetry.failure(error, account == null)
+            if(pendingAuthenticatedSession==null && error !is CancellationException) {
+                val method=if(account==null)"anonymous" else "account_pwd"
+                val fields=mapOf<String,Any>("fail_code" to "authentication_failed","fail_msg" to "authentication_failed")
+                if(account!=null)telemetry.event("login_account_verify",method,fields+mapOf("login_result" to "fail"))
+                telemetry.event("login_fail",method,fields)
+                telemetry.event("app_login",method,mapOf("login_method" to method,"login_result" to "fail","fail_reason" to "authentication_failed","source" to "login"))
+            }
             throw error
         }
     }
@@ -137,6 +146,8 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
         checkOperation(generation)
         val result = if (saved != null) {
             val resumePendingAuthentication = pendingAuthenticatedSession?.epoch == saved.epoch
+            telemetry.authenticated(saved,false)
+            runtime?.activateProductTelemetry(saved)
             pendingAuthenticatedSession = saved
             acquisitionAuthorized = true
             onAuthFlowStart()
@@ -153,6 +164,8 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
                     else repository.prepareAccountDeviceIdentity()
                     checkOperation(generation)
                     acquisitionAuthorized = true
+                    telemetry.event("login_start",if(account==null)"anonymous" else "account_pwd")
+                    if(account==null)telemetry.event("login_anonymous_start","anonymous")
                     onAuthFlowStart()
                 },
                 authenticate = {
@@ -160,7 +173,8 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
                     else repository.register(account, requireNotNull(password))).also {
                         checkOperation(generation)
                         pendingAuthenticatedSession = it
-                        telemetry.success(it.userId, account == null)
+                        telemetry.authenticated(it,true)
+                        runtime?.activateProductTelemetry(it)
                     }
                 },
                 profile = ::loadProfileForSide,
@@ -169,7 +183,7 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
         checkOperation(generation)
         pendingAuthenticatedSession = null
         bindShortMenu(result.first,result.second,sideRevision)
-        telemetry.entered(result.first.userId, runtime?.snapshots()?.value, runtime?.isAttributionComplete() == true, result.second.isNew)
+        telemetry.entered(result.first,result.second.isNew)
         return result
     }
 
@@ -182,6 +196,7 @@ internal class AuthViewModel(application: Application) : AndroidViewModel(applic
     }
 
     suspend fun onSignedOut() {
+        identity.updateSession(null)
         pauseForLoginChoice()
         runtime?.onSignedOut()
     }

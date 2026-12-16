@@ -109,6 +109,14 @@ internal class TopUpPaymentViewModel @Inject constructor(
         controller.applyRechargeNotice(RechargeNoticeAction.LegacySuccess, orderId)
         return true
     }
+    suspend fun reconcileWalletEvidence(evidence: yumo.achat.core.backend.WalletTransactionEvidence) {
+        val owner=sessions.current ?: return
+        if(owner.userId!=evidence.ownerUserId || owner.epoch!=evidence.ownerEpoch)return
+        try {
+            payments.engine.reconcileWalletQuantities(evidence.transactions,evidence.complete,evidence.ownerUserId,evidence.ownerEpoch)
+        } catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+        catch(_:Exception){ /* Optional quantity enrichment cannot block original-order reconciliation. */ }
+    }
 
     suspend fun hasPendingLegacyOrder(): Boolean = router.hasPendingLegacyOrder()
 
@@ -152,6 +160,8 @@ internal class CoreTopUpPaymentController(
     val currentOrderKey: String? get() = visibleTopUpPaymentState(coreState,selectedProductId).record?.key
     val currentSheetId: String? get() = currentOrderKey?.let(orderPresentations::get)?.sheetId
     var successOrderKey by mutableStateOf<String?>(null)
+        private set
+    var successCoinAmount by mutableStateOf<Long?>(null)
         private set
     var successSheetId by mutableStateOf<String?>(null)
         private set
@@ -226,6 +236,7 @@ internal class CoreTopUpPaymentController(
                 val successKey = next.record?.takeIf { it.stage == PaymentStage.SUCCESS }?.key
                 if (successKey != null && successKey != lastSuccessKey) {
                     successOrderKey = successKey
+                    successCoinAmount = next.record?.fulfilledCoinAmount
                     successSheetId = orderPresentations[successKey]?.takeIf { it.allowed() }?.sheetId
                     lastSuccessKey = successKey
                     successSerial += 1
@@ -307,6 +318,7 @@ internal class CoreTopUpPaymentController(
         preparationBaselineKey = null
         browserReturn.clear()
         successOrderKey = null
+        successCoinAmount = null
         successSheetId = null
         state = TopUpPurchaseState.Idle
         checkoutState = TopUpCheckoutState.Idle
@@ -325,9 +337,10 @@ internal class CoreTopUpPaymentController(
         }
     }
 
-    fun prepare(activity: Activity, entrySource: String = "main") {
+    fun prepare(activity: Activity, entrySource: String = "main", triggerContext: Map<String, String>? = null) {
         updateOperationBusy()
         if (operationBusy || localAdmission) return
+        val orderContext = triggerContext?.toMap()
         val lease = livePresentation
         val product = selectedProductId?.let(products::get)
         val expectedEpoch = sessions.current?.epoch ?: return
@@ -370,7 +383,7 @@ internal class CoreTopUpPaymentController(
                 if (lease?.allowed()!=true) return@launch
                 preparingPresentation = lease
                 preparationBaselineKey = owned.record?.key
-                router.buy(activity, selectedProduct.toCoinProductForPurchase(userInfo), entrySource) { lease?.allowed() ?: true }
+                router.buy(activity, selectedProduct.toCoinProductForPurchase(userInfo), entrySource, orderContext) { lease?.allowed() ?: true }
             } finally {
                 localAdmission = false
                 updateOperationBusy()

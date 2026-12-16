@@ -8,6 +8,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AchatBackendParsersTest {
+    @Test fun `auth creation evidence accepts only nullable Boolean`() {
+        fun parse(field: String) = AchatBackendParsers.parseAuthSession(
+            """{"code":0,"data":{"user_id":"u","token":"t","refresh_token":"r"$field}}""")
+        assertEquals(true, parse(",\"is_new_user\":true").isNewUser)
+        assertEquals(false, parse(",\"is_new_user\":false").isNewUser)
+        assertEquals(null, parse("").isNewUser)
+        assertEquals(null, parse(",\"is_new_user\":null").isNewUser)
+        for (value in listOf("\"true\"", "0", "1", "{}", "[]")) {
+            assertThrows(Exception::class.java) { parse(",\"is_new_user\":$value") }
+        }
+    }
+
+    @Test fun `generation actual debit requires a nonnegative integer but accepts zero`() {
+        fun response(amount: String) = """{"code":0,"data":{"task_id":"t"$amount}}"""
+        assertEquals(0, AchatBackendParsers.parseVisualGenerationTask(response(",\"diamond_cost\":0")).diamondCost)
+        assertEquals(7, AchatBackendParsers.parseVisualGenerationTask(response(",\"diamond_cost\":7")).diamondCost)
+        for (amount in listOf("", ",\"diamond_cost\":null", ",\"diamond_cost\":-1", ",\"diamond_cost\":1.5", ",\"diamond_cost\":\"0\"")) {
+            assertThrows(Exception::class.java) { AchatBackendParsers.parseVisualGenerationTask(response(amount)) }
+        }
+    }
+
     @Test
     fun `auth response requires business code zero`() {
         assertThrows(IllegalStateException::class.java) {

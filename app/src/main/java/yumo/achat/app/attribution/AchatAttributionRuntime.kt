@@ -194,7 +194,54 @@ internal class AppsFlyerBackendAttribution(
         coordinator().awaitHome()
     }
 
+    private val telemetry by lazy { yumo.achat.app.analytics.LoginTelemetry(appContext) }
+    private val productIdentity by lazy { yumo.achat.app.analytics.SpreadsheetIdentity.get(appContext) }
+    @Volatile private var productReadyEpoch:String?=null
+    private val waitingProductFailures=java.util.concurrent.ConcurrentHashMap<String,String>()
+    private val telemetryResults=java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private fun emitAcquisition(status:String,resultId:String,campaign:String?=null,expectedUser:String?=null) {
+        val session=mutableSession.value ?: return
+        if(expectedUser!=null && session.userId!=expectedUser)return
+        if(productReadyEpoch!=session.epoch) {
+            if(status=="fail")waitingProductFailures[resultId]=session.userId
+            return
+        }
+        val key="${session.epoch}:$resultId:$status"
+        if(!telemetryResults.add(key))return
+        productIdentity.updateAttribution(session.userId,status,campaign)
+        telemetry.event("attribution_result",if(session.isAnonymous)"anonymous" else "account_pwd",buildMap {
+            put("attribution_status",status)
+            campaign?.takeIf(String::isNotBlank)?.let {put("attribution_id",it)}
+        },session.userId,"attribution:$key")
+    }
+    /** Auth UI calls only after its success event; this changes observation, never acquisition. */
+    fun activateProductTelemetry(session:AuthSession) {
+        if(mutableSession.value?.epoch!=session.epoch)return
+        productReadyEpoch=session.epoch
+        productIdentity.updateSession(session)
+        telemetry.event("attribution_start",if(session.isAnonymous)"anonymous" else "account_pwd",owner=session.userId,key="attribution_start:${session.epoch}")
+        emitStoredAcquisition()
+        waitingProductFailures.entries.toList().forEach { (id,owner) ->
+            waitingProductFailures.remove(id)
+            if(owner==session.userId)emitAcquisition("fail",id,expectedUser=owner)
+        }
+    }
+    private fun emitStoredAcquisition() {
+        if(mutableSession.value==null)return
+        val result=runCatching {ledgerStore.snapshot().currentResult()}.getOrNull() ?: return
+        val status=(result.data["af_status"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.lowercase()
+        val campaign=(result.data["af_uid"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            ?: (result.data["campaign_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            ?: (result.data["af_c_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+        when(acquisitionProductStatus(status)) {"skip" -> emitAcquisition("skip",result.id);"success" -> emitAcquisition("success",result.id,campaign)}
+    }
+
     init {
+        scope.launch {
+            source.conversionCallbacks.collect { callback ->
+                if(callback.failureReason!=null && callback.owner.userId!=null) emitAcquisition("fail","sdk:${callback.callbackId}",expectedUser=callback.owner.userId)
+            }
+        }
         if (restoredCompletionNeedsMigration) {
             scope.launch {
                 cachedCompletionScope?.let { runCatching { ledgerStore.completion(it) } }
@@ -217,6 +264,9 @@ internal class AppsFlyerBackendAttribution(
                 homeTimeoutMillis = BuildConfig.ATTRIBUTION_HOME_TIMEOUT_MS.toLong(),
             ),
         ).also { created ->
+            created.onStageTimeout={ stage ->
+                if(stage=="POST_AUTH")emitAcquisition("fail","post_auth_timeout")
+            }
             coordinatorInstance = created
             scope.launch {
                 created.snapshots.collect { mutableSnapshots.value = it }
@@ -289,6 +339,7 @@ internal class AppsFlyerBackendAttribution(
             }
         }
         if (saved) {
+            emitStoredAcquisition()
             forgetCandidate(result, ticket)
             if (reporter().currentResult()?.id != previousTarget) mutableHomeGateRevision.value += 1L
         } else {
@@ -459,6 +510,9 @@ internal class AppsFlyerBackendAttribution(
             invalidateCandidates()
             resumeAttributionForNextSession = resumeAttributionForNextSession || mutableAttributionCompleted.value
             mutableSession.value = null
+            productReadyEpoch=null
+            waitingProductFailures.clear()
+            productIdentity.updateSession(null)
             reporterInstance?.clearSession()
             mutableReportReceipts.value = null
             mutableAttributionCompleted.value = false
@@ -487,6 +541,8 @@ internal class AppsFlyerBackendAttribution(
         identityMutex.withLock {
             val epochChanged = mutableSession.value?.epoch != session.epoch
             mutableSession.value = session
+            productIdentity.updateSession(session)
+
             val completion = runCatching {
                 ledgerStore.restoreCompletion(completionScope(session.userId)) {
                     acquisitionFence.suppress()
@@ -538,4 +594,11 @@ private class AppAttributionStorage(context: Context) : AttributionStorage, Sess
     private companion object {
         const val KEY_ATTRIBUTION = "appsflyer_install_attribution"
     }
+}
+
+/** Waiting and unknown payloads have no outcome. */
+internal fun acquisitionProductStatus(status:String?):String? = when(status?.lowercase()) {
+    "organic" -> "skip"
+    "non-organic" -> "success"
+    else -> null
 }

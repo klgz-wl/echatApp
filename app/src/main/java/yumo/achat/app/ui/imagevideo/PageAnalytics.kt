@@ -31,69 +31,40 @@ internal fun analyticsPageName(
     ImageToVideoDestination.Feedback -> null
 }
 
+/** One impression for a rendered, foreground presentation; readiness/background do not create visits. */
 @Composable
 internal fun TrackAnalyticsPage(
-    pageName: String?,
-    tracker: EventTracker,
-    userId: String?,
-    parameters: Map<String, Any> = emptyMap(),
-    product: Boolean = false,
-    renderReady: Boolean = true,
+    pageName: String?, tracker: EventTracker, userId: String?,
+    parameters: Map<String, Any> = emptyMap(), product: Boolean = false,
+    ready: Boolean = true, visitId: String? = pageName,
 ) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val renderedStart = androidx.compose.runtime.remember(pageName) { android.os.SystemClock.elapsedRealtime() }
-    LaunchedEffect(pageName, parameters, tracker, userId, renderReady, lifecycle) {
-        val event = when(pageName) { "profile" -> "profile_view"; "purchase" -> "coin_purchase_view"; else -> null }
-        if (event != null && renderReady) {
-          lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            androidx.compose.runtime.withFrameNanos { }; androidx.compose.runtime.withFrameNanos { }
-            val fields = parameters + mapOf("page_name" to when(pageName) { "subscription" -> "subscribe"; "purchase" -> "coin_purchase"; else -> "profile" }, "page_variant" to "normal", "load_duration" to android.os.SystemClock.elapsedRealtime() - renderedStart,
-                "source" to (parameters["entry_source"] ?: parameters["source"] ?: "unknown"))
-            if(pageName == "profile") tracker.trackProduct(event, fields, userId) else tracker.track(event, fields, userId)
-            awaitCancellation()
-          }
-        }
-    }
-    LaunchedEffect(pageName, parameters, lifecycle, tracker, userId, product) {
-        val page = pageName ?: return@LaunchedEffect
+    val event = when(pageName) { "profile" -> "profile_view"; "purchase" -> "coin_purchase_view"; else -> null }
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val started=androidx.compose.runtime.remember(visitId,userId) { System.currentTimeMillis() }
+    val latch=androidx.compose.runtime.remember(visitId,userId) { PageImpressionLatch() }
+    LaunchedEffect(event,visitId,userId,tracker,lifecycle,ready,parameters) {
+        if(event == null || !ready) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (product) tracker.trackProduct("page_view", parameters + mapOf("page_name" to page), userId)
-            else tracker.track("page_view", parameters + mapOf("page_name" to page), userId)
-            if (page == "subscription") {
-                tracker.track("purchase_show", parameters + buildMap {
-                    put("type", "subscription")
-                    userId?.let { put("self_user_id", it) }
-                }, userId)
-            }
-            if (page == "purchase") {
-                tracker.track(
-                    "view_store",
-                    parameters + mapOf("entry_source" to (parameters["entry_source"] ?: "main")),
-                    userId,
-                )
-            }
+            androidx.compose.runtime.withFrameNanos { }
+            androidx.compose.runtime.withFrameNanos { }
+            if(latch.accept()) tracker.trackProduct(event,parameters + mapOf("load_duration" to System.currentTimeMillis()-started,
+                "page_name" to if(pageName == "purchase") "coin_purchase" else "profile","page_variant" to "normal"),userId)
             awaitCancellation()
         }
     }
 }
+internal class PageImpressionLatch {
+    private var reported=false
+    fun accept(): Boolean = if(reported) false else { reported=true;true }
+}
+internal fun acceptProfileEntrySource(current: String?, candidate: String): String = current ?: candidate
 
-
-/** Live-sheet presentation is a store impression, independent of the underlying room page. */
+/** Loaded coin catalog in an actual live recharge sheet; gift panels own different events. */
 @Composable
-internal fun TrackLiveSheetExposure(sheetId: String?, tracker: EventTracker, userId: String?, renderReady: Boolean = false) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val enteredAt = androidx.compose.runtime.remember(sheetId) { android.os.SystemClock.elapsedRealtime() }
-    LaunchedEffect(sheetId, lifecycle, tracker, userId, renderReady) {
-        if (sheetId == null) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            tracker.track("view_store", mapOf("entry_source" to "live_gift", "store_surface" to "live_sheet"), userId)
-            if (renderReady) {
-                androidx.compose.runtime.withFrameNanos { }
-                tracker.track("coin_purchase_view", mapOf("source" to "live_room", "page_name" to "coin_purchase", "page_variant" to "normal", "load_duration" to (android.os.SystemClock.elapsedRealtime() - enteredAt)), userId)
-            }
-            awaitCancellation()
-        }
-    }
+internal fun TrackLiveSheetExposure(sheetId: String?, tracker: EventTracker, userId: String?, ready: Boolean = false,
+    parameters: Map<String,Any> = emptyMap()) {
+    TrackAnalyticsPage(if(sheetId != null) "purchase" else null,tracker,userId,
+        parameters + mapOf("source" to "live_room"),ready=ready && sheetId != null,visitId=sheetId)
 }
 
 internal val LocalLiveSource = androidx.compose.runtime.staticCompositionLocalOf { "home" }

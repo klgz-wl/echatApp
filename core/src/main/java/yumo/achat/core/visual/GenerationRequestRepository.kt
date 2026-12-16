@@ -75,6 +75,9 @@ class GenerationRequestRepository @Inject constructor(private val api: VisualGen
         persist(saved)
         try {
             if (sessions.current?.epoch != session.epoch) throw ServiceFailure.Superseded
+            if(request.template.mediaKind == yumo.achat.core.catalog.MediaKind.VIDEO) runCatching {
+                events.trackProduct("face_swap_gen_submit",mapOf("card_id" to request.template.id,"gen_id" to request.key,"source" to request.source),request.userId,"generation:${request.key}:submit")
+            }
             val response = api.createTask(request.template.mediaKind.name.lowercase(java.util.Locale.ROOT), request.key,
                 request.template.id.toRequestBody("text/plain".toMediaType()), request.quality.toRequestBody("text/plain".toMediaType()),
                 MultipartBody.Part.createFormData("image", request.photo.fileName, file.asRequestBody(request.photo.mimeType.toMediaType())), session)
@@ -86,8 +89,6 @@ class GenerationRequestRepository @Inject constructor(private val api: VisualGen
             // 已收到的受理结果即使页面取消也保存；不把它发布到别的账号。
             withContext(NonCancellable) { if (sessions.current?.epoch == session.epoch) persist(saved.copy(task = task)) }
             if (sessions.current?.epoch != session.epoch) throw ServiceFailure.Superseded
-            events.track("upload_img_result", request.template.analyticsProperties() + mapOf("phase" to "task_submit", "request_id" to request.key,
-                "is_success" to true, "task_id" to task.taskId), session.userId)
             reportResult(saved.copy(task = task))
             task
         } catch (cancelled: CancellationException) { throw cancelled }
@@ -102,8 +103,6 @@ class GenerationRequestRepository @Inject constructor(private val api: VisualGen
                 else -> GenerationFailure.UNKNOWN
             }
             withContext(NonCancellable) { if (sessions.current?.epoch == session.epoch) persist(saved.copy(failure = reason)) }
-            events.track("upload_img_result", request.template.analyticsProperties() + mapOf("phase" to "task_submit", "request_id" to request.key,
-                "is_success" to false, "fail_reason" to reason.name.lowercase(java.util.Locale.ROOT)), session.userId)
             throw GenerationException(reason)
         }
     }
@@ -127,15 +126,16 @@ class GenerationRequestRepository @Inject constructor(private val api: VisualGen
     }
     private fun reportResult(request: GenerationRequest) {
         val task = request.task?.takeIf { it.status in setOf("succeeded", "failed") } ?: return
-        val properties = request.template.analyticsProperties() + buildMap<String, Any> {
-            put("request_id", request.key); put("task_id", task.taskId); put("quality", task.quality)
-            put("diamond_cost", task.diamondCost); put("is_success", task.status == "succeeded"); put("source", request.source)
-            if (task.status == "failed") put("fail_reason", "generation_failed")
+        val video=request.template.mediaKind==yumo.achat.core.catalog.MediaKind.VIDEO
+        val properties = buildMap<String, Any> {
+            put("gen_id", request.key); put("card_id",request.template.id);put("source",request.source)
+            task.debitSnapshot?.let { putAll(it.properties().filterKeys { key -> key != "charged_amount" }); put("cost_coin", it.chargedAmount) };put("gen_result",if(task.status=="succeeded")"success"else"fail")
+            if (task.status == "failed") {put("error_code", "generation_failed");put("error_msg","generation_failed")}
             val start = yumo.achat.core.payment.paymentTime(task.startedAt ?: task.createdAt)
             val end = yumo.achat.core.payment.paymentTime(task.completedAt)
-            if (start != null && end != null && end >= start) put("duration", end - start)
+            if (start != null && end != null && end >= start) put("gen_cost_time", end - start)
         }
-        events.track("generate_result", properties, request.userId, "generation:${task.taskId}:terminal")
+        runCatching{events.trackProduct(if(video){if(task.status=="succeeded")"face_swap_gen_success"else"face_swap_gen_fail"}else"app_image_generate", properties, request.userId, "generation:${task.taskId}:terminal")}
     }
     companion object {
         fun reconcile(previous: VisualTask, next: VisualTask): VisualTask {
@@ -145,7 +145,8 @@ class GenerationRequestRepository @Inject constructor(private val api: VisualGen
                 (next.refundAmount ?: 0) > next.diamondCost) throw ServiceFailure.InvalidResponse
             if (previous.status != "processing" && previous.status != next.status) return previous
             if (previous.refunded && !next.refunded) return previous
-            return next
+            return if (previous.debitSnapshot != null) next.copy(balanceBefore = previous.balanceBefore,
+                chargedAmount = previous.chargedAmount, balanceAfter = previous.balanceAfter) else next
         }
 
         fun failureFor(code: Int) = when (code) {

@@ -4,6 +4,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PageAnalyticsMappingTest {
+    @Test fun `same presentation reports once across readiness refresh and foreground restoration`() {
+        val visit=PageImpressionLatch()
+        assertEquals(true,visit.accept())
+        assertEquals(false,visit.accept())
+        assertEquals(false,visit.accept())
+        assertEquals(true,PageImpressionLatch().accept())
+    }
+    @Test fun `profile flow keeps first source through children and new visit accepts new source`() {
+        val first=acceptProfileEntrySource(null,"live_home_setting")
+        assertEquals("live_home_setting",acceptProfileEntrySource(first,"profile_vip"))
+        assertEquals("live_home_setting",acceptProfileEntrySource(first,"profile_coin"))
+        assertEquals("video_home_setting",acceptProfileEntrySource(null,"video_home_setting"))
+    }
+
     @Test fun `purchase and profile preserve their origin tab`() {
         assertEquals("live", analyticsSourceTab(2, "live"))
         assertEquals("short", analyticsSourceTab(4, "home"))

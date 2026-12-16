@@ -53,7 +53,7 @@ class PurchaseRouter @Inject constructor(private val dispatcher: PurchaseFlowDis
         }
     }
 
-    fun buy(activity: Activity, product: CoinProduct, source: String, isPresentationValid: () -> Boolean = { true }) {
+    fun buy(activity: Activity, product: CoinProduct, source: String, triggerContext: Map<String, String>? = null, isPresentationValid: () -> Boolean = { true }) {
         if (!isPresentationValid()) return
         val session = sessions.current ?: return
         val payment=payments.state.value.takeIf { it.epoch==session.epoch && (it.record==null||it.record.userId==session.userId) }
@@ -62,22 +62,15 @@ class PurchaseRouter @Inject constructor(private val dispatcher: PurchaseFlowDis
         if (busy.value || payment.busy || payment.checkoutVisible ||
             (payment.record?.let { it.stage==PaymentStage.OFFICIAL_READY && !it.officialLaunchRequiresUserAction }==true && isPresentationValid()) ||
             blocksTopUpPurchase(purchase,payment,session.userId)) return
-        val values = buildMap {
-            put("package_id", product.id); put("entry_source", source)
-            put("af_success", "false")
-            putAll(paymentPriceProperties(product.displayPrice, product.currency, "catalog_quote"))
-            product.playProductId?.takeIf { it.isNotBlank() }?.let { put("af_content_id", it) }
-            product.coins?.let { put("diamond_amount", it) }; put("bonus_amount", product.displayBonus)
-        }
         val epoch = session.epoch
+        val orderContext = triggerContext?.toMap()
         suspend fun executeCurrent(action:suspend ()->Unit) {
             if(!isPresentationValid()||sessions.current?.epoch!=epoch||activity.isFinishing||activity.isDestroyed)return
-            events.track("click_package", values + paymentRechargeProperties(values, session.userId), session.userId)
             action()
         }
         dispatcher.dispatch(scope,
-            service={executeCurrent { service.buy(product,source) }},
-            legacy={executeCurrent { legacy.buy(activity,product,source,isPresentationValid) }})
+            service={executeCurrent { service.buy(product,source,orderContext) }},
+            legacy={executeCurrent { legacy.buy(activity,product,source,isPresentationValid,orderContext) }})
     }
 
     /** A fresh explicit click may continue the original READY order; no new order is created. */

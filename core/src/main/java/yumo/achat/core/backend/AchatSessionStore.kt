@@ -16,6 +16,7 @@ internal interface AuthSessionStore {
     fun deviceId(): String
     fun readSession(): AuthSession?
     fun saveSession(session: AuthSession)
+    fun saveAuthenticatedSession(session: AuthSession) = saveSession(session)
     fun clearSession()
     fun prepareAnonymousDeviceId(): String = deviceId()
 }
@@ -67,6 +68,37 @@ class AchatSessionStore(
             }
         }
         repaired[InstallationPreferences.SESSION]?.let { decodeSession(Json.parseToJsonElement(it).jsonObject) }
+    }
+
+    /** This is the live auth response boundary; refresh/migration saves never create receipts. */
+    override fun saveAuthenticatedSession(session: AuthSession) { blocking {
+        installation.edit { prefs ->
+            save(prefs, session)
+            if (session.isNewUser == true) {
+                val receipts = prefs[InstallationPreferences.REGISTRATION_RECEIPTS]
+                    ?.let { Json.parseToJsonElement(it).jsonObject }.orEmpty()
+                if (session.userId !in receipts) {
+                    val receipt = buildJsonObject {
+                        put("method", if (session.isAnonymous) "anonymous" else "account_pwd")
+                        put("source", "login")
+                        put("eventTime", System.currentTimeMillis())
+                    }
+                    prefs[InstallationPreferences.REGISTRATION_RECEIPTS] =
+                        JsonObject(receipts + (session.userId to receipt)).toString()
+                }
+            }
+        }
+    } }
+
+    /** Read only the original persisted fact for this owner, including after a process restart. */
+    fun registrationReceipt(userId: String): RegistrationReceipt? = blocking {
+        val raw = installation.read()[InstallationPreferences.REGISTRATION_RECEIPTS] ?: return@blocking null
+        val receipt = Json.parseToJsonElement(raw).jsonObject[userId]?.jsonObject ?: return@blocking null
+        val method = receipt.getValue("method").jsonPrimitive.content
+        val source = receipt.getValue("source").jsonPrimitive.content
+        val time = receipt.getValue("eventTime").jsonPrimitive.long
+        require(method in setOf("anonymous", "account_pwd") && source == "login" && time > 0)
+        RegistrationReceipt(userId, method, source, time)
     }
 
     override fun saveSession(session: AuthSession) { blocking { installation.edit { save(it, session) } } }
@@ -123,7 +155,8 @@ class AchatSessionStore(
                 val sameOwner = old?.takeIf { it.userId == session.userId }
                 val updated = AuthSession(session.userId, session.token, session.refreshToken,
                     sameOwner?.sessionId.orEmpty(), sameOwner?.isAnonymous ?: true,
-                    if (preserveHostOnClear) old?.epoch ?: session.epoch else session.epoch)
+                    if (preserveHostOnClear) old?.epoch ?: session.epoch else session.epoch,
+                    sameOwner?.isNewUser)
                 prefs[InstallationPreferences.SESSION] = encodeSession(updated, session.revision).toString()
                 prefs[InstallationPreferences.PAYMENT_EPOCH] = session.epoch
                 prefs[InstallationPreferences.PAYMENT_REVISION] = session.revision
@@ -154,12 +187,22 @@ class AchatSessionStore(
         fun required(key: String) = raw[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: error("Invalid stored session")
         return AuthSession(required("userId"), required("token"), required("refreshToken"),
             raw["sessionId"]?.jsonPrimitive?.contentOrNull.orEmpty(), raw["isAnonymous"]?.jsonPrimitive?.booleanOrNull ?: true,
-            required("epoch"))
+            required("epoch"), raw["isNewUser"]?.takeUnless { it == kotlinx.serialization.json.JsonNull }?.let {
+                val value = it.jsonPrimitive
+                require(!value.isString && value.booleanOrNull != null) { "Invalid stored isNewUser" }
+                value.booleanOrNull
+            })
     }
     private fun encodeSession(session: AuthSession, revision: Long) = buildJsonObject {
         put("userId", session.userId); put("token", session.token); put("refreshToken", session.refreshToken)
+        session.isNewUser?.let { put("isNewUser", it) }
         put("sessionId", session.sessionId); put("isAnonymous", session.isAnonymous); put("epoch", session.epoch); put("revision", revision)
     }
     private fun isUuid(value: String): Boolean = runCatching { UUID.fromString(value).toString().equals(value, true) }.getOrDefault(false)
     private fun <T> blocking(block: suspend () -> T): T = runBlocking(Dispatchers.IO) { block() }
+}
+
+/** Frozen original creation fact, independent of the current login epoch and method. */
+data class RegistrationReceipt(val userId: String, val method: String, val source: String, val eventTime: Long) {
+    val onceKey: String get() = "auth_register:$userId"
 }

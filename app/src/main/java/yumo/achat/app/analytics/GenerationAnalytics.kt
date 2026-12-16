@@ -5,136 +5,45 @@ import yumo.achat.core.backend.AchatBackendHttpException
 import yumo.achat.core.backend.VisualGenerationTask
 
 internal data class GenerationAnalyticsContext(
-    val templateId: String,
-    val categoryId: String,
-    val modality: String,
-    val source: String,
-    val quality: String,
-    val quotedDiamondCost: Int,
+    val templateId: String, val categoryId: String, val modality: String,
+    val source: String, val quality: String, val quotedDiamondCost: Int,
     val vip: Boolean = false,
 )
 
-internal class GenerationAnalytics(
-    private val events: EventTracker,
-    private val userId: () -> String?,
-) {
-    fun event(context: GenerationAnalyticsContext, name: String, fields: Map<String, Any> = emptyMap()) {
-        events.trackProduct(name, context.baseProperties() + fields, userId())
+internal class GenerationAnalytics(private val events: EventTracker, private val userId: () -> String?) {
+    fun event(context: GenerationAnalyticsContext, name: String, values: Map<String, Any> = emptyMap(), onceKey: String? = null) {
+        if (context.modality != "video") return
+        events.trackProduct(name, context.properties() + values, userId(), onceKey)
     }
-
-    fun submit(context: GenerationAnalyticsContext, requestId: String) {
-        event(context, "face_swap_gen_submit", mapOf("gen_id" to requestId, "request_id" to requestId))
+    fun clickGenerate(context: GenerationAnalyticsContext, requestId: String, balance: Int? = null, vip: Boolean? = null) {
+        event(context, "face_swap_gen_click", buildMap {
+            put("gen_id", requestId)
+            balance?.let { put("coin_balance", it) }
+            vip?.let { put("vip_status", if (it) "yes" else "no") }
+        })
     }
-
-    fun localPrepare(context: GenerationAnalyticsContext, success: Boolean, reason: String? = null) {
-        events.track(
-            name = "upload_img_result",
-            parameters = context.baseProperties() + buildMap {
-                put("phase", "local_prepare")
-                put("selection_source", "device")
-                put("is_success", success)
-                reason?.let { put("fail_reason", it) }
-            },
-            userId = userId(),
-        )
+    fun submit(context: GenerationAnalyticsContext, requestId: String) = event(context,"face_swap_gen_submit",mapOf("gen_id" to requestId))
+    fun terminalResult(context: GenerationAnalyticsContext, requestId: String, task: VisualGenerationTask, submittedAtMillis: Long = 0) =
+        terminalResult(context, requestId, task.taskId, task.status, task.quality, task.diamondCost, submittedAtMillis, task.resource?.durationSeconds, debitSnapshot = task.debitSnapshot)
+    fun terminalResult(context: GenerationAnalyticsContext, requestId: String, taskId: String, status: String,
+        quality: String, diamondCost: Int, submittedAtMillis: Long = 0, videoDurationSeconds: Int? = null, ownerUserId: String? = userId(), hasDiamondCost: Boolean = true, debitSnapshot: yumo.achat.core.wallet.WalletDebitSnapshot? = null) {
+        if (status !in setOf("succeeded", "failed")) return
+        val success = status == "succeeded"
+        val properties = context.properties() + buildMap<String, Any> {
+            put("gen_id", taskId)
+            debitSnapshot?.let { putAll(it.properties().filterKeys { key -> key != "charged_amount" }); put("cost_coin", it.chargedAmount) }
+            put("gen_result", if(success) "success" else "fail")
+            if(submittedAtMillis > 0) put("gen_cost_time", (System.currentTimeMillis()-submittedAtMillis).coerceAtLeast(0))
+            videoDurationSeconds?.takeIf { it > 0 }?.let { put("video_duration", it) }
+            if(!success) { put("error_code", "generation_failed"); put("error_msg", "generation_failed") }
+        }
+        events.trackProduct(if(context.modality == "image") "app_image_generate" else if(success) "face_swap_gen_success" else "face_swap_gen_fail",
+            if(context.modality == "image") properties.filterKeys { it in setOf("gen_id", "gen_result", "balance_before", "balance_after", "charged_amount", "cost_coin", "gen_cost_time", "error_code", "error_msg") } + ("source" to "other") else properties, ownerUserId, "generation:$taskId:terminal")
     }
-
-    fun clickGenerate(context: GenerationAnalyticsContext, requestId: String, balance: Int? = null, isVip: Boolean? = null) {
-        events.trackProduct(
-            name = "face_swap_gen_click",
-            parameters = context.baseProperties() + (isVip?.let { mapOf("vip_status" to if(it) "yes" else "no") } ?: emptyMap()) + (balance?.let { mapOf("coin_balance" to it) } ?: emptyMap()) + mapOf(
-                "request_id" to requestId,
-                "quality" to context.quality,
-                "quoted_coin" to context.quotedDiamondCost.toLong(),
-            ),
-            userId = userId(),
-        )
-    }
-
-    fun submitResult(
-        context: GenerationAnalyticsContext,
-        requestId: String,
-        task: VisualGenerationTask?,
-        error: Throwable?,
-    ) {
-        if (task == null) events.trackProduct(
-            if(context.modality == "image") "image_gen_fail" else "face_swap_gen_fail",
-            context.baseProperties() + mapOf("gen_id" to requestId, "request_id" to requestId,
-                "error_code" to controlledGenerationReason(error), "error_msg" to "Generation submission failed", "failure_stage" to "submit"),
-            userId(), onceKey = "generation:$requestId:submit_failure",
-        )
-        events.track(
-            name = "upload_img_result",
-            parameters = context.baseProperties() + buildMap {
-                put("phase", "task_submit")
-                put("request_id", requestId)
-                put("is_success", task != null)
-                task?.taskId?.let { put("task_id", it) }
-                if (task == null) put("fail_reason", controlledGenerationReason(error))
-            },
-            userId = userId(),
-        )
-    }
-
-    fun terminalResult(context: GenerationAnalyticsContext, requestId: String, task: VisualGenerationTask) {
-        terminalResult(
-            context = context,
-            requestId = requestId,
-            taskId = task.taskId,
-            status = task.status,
-            quality = task.quality,
-            diamondCost = task.diamondCost,
-            videoDurationSeconds = task.resource?.durationSeconds?.takeIf { it > 0 },
-        )
-    }
-
-    fun terminalResult(
-        context: GenerationAnalyticsContext,
-        requestId: String,
-        taskId: String,
-        status: String,
-        quality: String,
-        diamondCost: Int,
-        submittedAtMillis: Long = 0,
-        videoDurationSeconds: Int? = null,
-    ) {
-        val succeeded = status == "succeeded"
-        events.trackProduct(
-            name = if(context.modality == "image") { if(succeeded) "image_gen_success" else "image_gen_fail" } else if (succeeded) "face_swap_gen_success" else "face_swap_gen_fail",
-            parameters = context.baseProperties() + buildMap {
-                put("gen_id", requestId)
-                put("request_id", requestId)
-                put("task_id", taskId)
-                put("cost_coin", diamondCost.toLong())
-                if (submittedAtMillis > 0) put("gen_cost_time", (System.currentTimeMillis() - submittedAtMillis).coerceAtLeast(0))
-                videoDurationSeconds?.let { put("video_duration", it) }
-                put("quality", quality)
-                put("diamond_cost", diamondCost.toLong())
-                put("is_success", succeeded)
-                if (!succeeded) { put("error_code", "generation_failed"); put("error_msg", "Generation failed") }
-            },
-            userId = userId(),
-            onceKey = "generation:$taskId:terminal",
-        )
-    }
-
-    private fun GenerationAnalyticsContext.baseProperties(): Map<String, Any> = mapOf(
-        "template_id" to templateId,
-        "category_id" to categoryId,
-        "modality" to modality,
-        "source" to when(source) { "video" -> "video_home_feed"; "home" -> "home_feed"; else -> source },
-        "card_id" to templateId,
-        "card_type" to if (vip) "video_vip" else "video_normal",
-        "page_name" to "face_swap_create",
-        "page_variant" to "normal",
-    )
+    private fun GenerationAnalyticsContext.properties(): Map<String, Any> = mapOf(
+        "card_id" to templateId, "card_type" to if(vip) "video_vip" else "video_normal",
+        "source" to source, "page_name" to "face_swap_create", "page_variant" to "normal")
 }
-
 internal fun controlledGenerationReason(error: Throwable?): String = when ((error as? AchatBackendHttpException)?.statusCode) {
-    400 -> "invalid_image"
-    401, 403 -> "signed_out"
-    402 -> "insufficient"
-    409 -> "conflict"
-    in 500..599 -> "unavailable"
-    else -> "unknown"
+    400 -> "invalid_image"; 401,403 -> "signed_out"; 402 -> "insufficient"; 409 -> "conflict"; in 500..599 -> "unavailable"; else -> "unknown"
 }

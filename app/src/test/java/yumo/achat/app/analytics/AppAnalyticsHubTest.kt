@@ -27,6 +27,17 @@ import kotlinx.serialization.json.put
 import retrofit2.Response
 
 class AppAnalyticsHubTest {
+    @Test fun `restored legacy custom events are retired without replaying and canonical outbox survives`() {
+        val store=MemoryBackendRequestStore()
+        store.write(listOf(
+            ReportEventRequest("device","z_page_view",1L,"owner","test.package","1","android",emptyMap()),
+            ReportEventRequest("device","z_coin_pay_result",2L,"owner","test.package","1","android",emptyMap()),
+        ))
+        BackendHttpAnalyticsSink(object:EventApi {
+            override suspend fun reportEvent(request:ReportEventRequest):Response<ApiResponse<Unit>> = error("No network before initialize")
+        },ClientIdentity("test.package","1",30),{"device"},store=store)
+        assertEquals(listOf("z_coin_pay_result"),store.read().map{it.eventType})
+    }
     @Test fun `product events only reach explicit product platforms while all remains unchanged`() {
         val sinks = (yumo.achat.core.analytics.AnalyticsPlatform.entries.toList() + listOf(null)).map { candidate ->
             object : AnalyticsSink {
@@ -38,10 +49,10 @@ class AppAnalyticsHubTest {
             }
         }
         val hub = AppAnalyticsHub(BusinessEventQueue(8), sinks, scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
-        hub.trackProduct("feature_click", userId = "owner")
-        hub.track("view_store", userId = "owner")
+        hub.trackProduct("feed_home_view", userId = "owner")
+        hub.track("coin_pay_start", userId = "owner")
         sinks.forEach { sink ->
-            val expected = if (sink.platform in setOf(yumo.achat.core.analytics.AnalyticsPlatform.THINKING_DATA, yumo.achat.core.analytics.AnalyticsPlatform.BACKEND)) listOf("feature_click", "view_store") else listOf("view_store")
+            val expected = if (sink.platform in setOf(yumo.achat.core.analytics.AnalyticsPlatform.THINKING_DATA, yumo.achat.core.analytics.AnalyticsPlatform.BACKEND)) listOf("feed_home_view", "coin_pay_start") else listOf("coin_pay_start")
             assertEquals(expected, sink.names)
         }
     }
@@ -59,13 +70,13 @@ class AppAnalyticsHubTest {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
         )
 
-        hub.track("page_view", userId = "user", onceKey = "same-event")
+        hub.track("feed_home_view", userId = "user", onceKey = "same-event")
         assertTrue(sink.names.isEmpty())
         assertEquals(0, sink.initializeCount.get())
 
         storageFailed = false
-        hub.track("page_view", userId = "user", onceKey = "same-event")
-        assertEquals(listOf("page_view"), sink.names)
+        hub.track("feed_home_view", userId = "user", onceKey = "same-event")
+        assertEquals(listOf("feed_home_view"), sink.names)
         assertEquals("restored-install", sink.parameters.single()["device_id"])
     }
 
@@ -98,48 +109,22 @@ class AppAnalyticsHubTest {
 
         storageFailed = false
         hub.foreground(true)
-        assertEquals(listOf("app_launch"), sink.names)
-        assertEquals("restored-install", sink.parameters.single()["device_id"])
-        assertEquals("warm", sink.parameters.single()["launch_type"])
+        assertEquals(listOf("app_launch","app_active"), sink.names)
+        assertEquals("restored-install", sink.parameters.first()["device_id"])
+        assertEquals("warm", sink.parameters.first()["launch_type"])
     }
 
-    @Test fun `disabling legacy purchase still emits fulfilled canonical cash facts`() {
-        val sink = CountingSink(expectedEvents = 3)
-        val hub = AppAnalyticsHub(BusinessEventQueue(16), listOf(sink), purchaseSuccessEnabled = { false })
-        hub.track("purchase_success", mapOf("payment_flow" to "SERVICE", "stage" to "fulfilled",
-            "status" to "success", "pay_method" to "google_play", "af_order_id" to "original-order",
-            "af_price" to 2.99, "af_currency" to "USD"), "original-owner", "legacy:original-order")
-        assertTrue(sink.eventLatch.await(2, TimeUnit.SECONDS))
-        assertEquals(setOf("coin_pay_result", "app_pay", "app_coin_recharge"), sink.names.toSet())
-        assertTrue(sink.parameters.all { it["pay_id"] == "original-order" && it["user_id"] == "original-owner" })
-        assertTrue(sink.parameters.none { "af_revenue" in it })
+    @Test fun `legacy ingress is rejected and canonical fulfillment ignores legacy switch`() {
+        val sink=CountingSink()
+        val hub=AppAnalyticsHub(BusinessEventQueue(8),listOf(sink),purchaseSuccessEnabled={false},scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined))
+        listOf("purchase_success","page_view","feature_click","initiate_pay").forEach { hub.track(it,userId="owner") }
+        assertTrue(sink.names.isEmpty())
+        hub.track("coin_pay_result",mapOf("pay_id" to "order-1","pay_result" to "success","price" to 2.99,"currency" to "EUR","source" to "profile_coin"),"owner","order-1:success")
+        assertEquals(listOf("coin_pay_result","app_pay","app_coin_recharge"),sink.names)
+        assertEquals("EUR",sink.parameters[1]["currency"])
+        assertEquals(2.99,sink.parameters[1]["pay_amount"])
     }
-    @Test fun `purchase gate suppresses all sinks and reopening only reports new orders`() {
-        val enabled = java.util.concurrent.atomic.AtomicBoolean(false)
-        val store = RecordingDedupeStore()
-        val sinks = List(4) { CountingSink(expectedEvents = 2) }
-        val hub = AppAnalyticsHub(BusinessEventQueue(8, dedupeStore = store), sinks,
-            purchaseSuccessEnabled = enabled::get)
-        val values = mapOf<String, Any>("status" to "success", "stage" to "fulfilled", "pay_method" to "channel",
-            "price_source" to "catalog_quote", "af_price" to 2.99, "af_currency" to "USD", "af_revenue" to 2.99)
-        hub.track("purchase_success", values, "user", "payment:old:fulfilled:purchase_success")
-        assertEquals(1, store.read().size)
-        hub.track("initiate_pay", mapOf("stage" to "checkout_open"), "user")
-        enabled.set(true)
-        hub.track("purchase_success", values, "user", "payment:old:fulfilled:purchase_success")
-        hub.track("purchase_success", values, "user", "payment:new:fulfilled:purchase_success")
-        sinks.forEach { sink ->
-            assertTrue(sink.eventLatch.await(2, TimeUnit.SECONDS))
-            assertEquals(listOf("initiate_pay", "purchase_success"), sink.names)
-            assertEquals(2.99, sink.parameters.last()["af_revenue"])
-        }
-        val restarted = BusinessEventQueue(8, dedupeStore = store)
-        restarted.track("purchase_success", values, "user", "payment:old:fulfilled:purchase_success")
-        restarted.track("purchase_success", values, "other", "payment:old:fulfilled:purchase_success")
-        assertEquals("other", kotlinx.coroutines.runBlocking {
-            kotlinx.coroutines.withTimeout(1_000) { restarted.events.first().userId }
-        })
-    }
+
     @Test fun `GAID lookup failure still sends original backend event`() {
         val captured = java.util.concurrent.atomic.AtomicReference<ReportEventRequest>()
         val sent = CountDownLatch(1)
@@ -154,7 +139,7 @@ class AppAnalyticsHubTest {
         )
         sink.initialize()
         sink.identify("original")
-        sink.event("page_view", mapOf("event_time" to 123L))
+        sink.event("feed_home_view", mapOf("event_time" to 123L))
         assertTrue(sent.await(2, TimeUnit.SECONDS))
         assertEquals("original", captured.get().userId)
         assertEquals(123L, captured.get().eventTime)
@@ -177,7 +162,7 @@ class AppAnalyticsHubTest {
             advertisingIds = yumo.achat.core.attribution.AdvertisingIdProvider { "12345678-1234-4234-8234-123456789abc" },
         )
         sink.identify("original-user")
-        sink.event("page_view", mapOf("event_time" to 123L))
+        sink.event("feed_home_view", mapOf("event_time" to 123L))
         assertEquals("original-user", store.read().single().userId)
         assertEquals(123L, store.read().single().eventTime)
         assertNull(store.read().single().gaid)
@@ -188,24 +173,21 @@ class AppAnalyticsHubTest {
         assertEquals(123L, captured.get().eventTime)
         assertEquals("12345678-1234-4234-8234-123456789abc", captured.get().gaid)
     }
-    @Test fun `four enabled sinks receive one purchase and merged parameters cannot leak revenue elsewhere`() {
-        val sinks = List(4) { CountingSink(expectedEvents = 2) }
-        val hub = AppAnalyticsHub(BusinessEventQueue(8), sinks,
-            purchaseSuccessEnabled = { true },
-            commonParameters = { mapOf("af_revenue" to 99.0, "platform" to "android") })
-        hub.track("initiate_pay", mapOf("af_revenue" to 8.0), "user")
-        hub.track("purchase_success", mapOf("status" to "success", "stage" to "play_consumed",
-            "pay_method" to "google_play", "price_source" to "google_play", "af_price" to 2.99,
-            "af_revenue" to 2.99, "af_currency" to "USD"), "user",
-            "play:order:purchase_success")
+    @Test fun `pending then success append correlated order facts and duplicate callbacks are suppressed`() {
+        val sinks=List(4){CountingSink()}
+        val hub=AppAnalyticsHub(BusinessEventQueue(32),sinks,commonParameters={mapOf("af_revenue" to 99.0)},scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined))
+        val values=mapOf<String,Any>("pay_id" to "order-1","price" to 2.99,"currency" to "GBP","source" to "profile_coin","coin_amount" to 300)
+        listOf("pending","success","success").forEach { result -> hub.track("coin_pay_result",values+mapOf("pay_result" to result,"af_revenue" to 50.0),"owner","order-1:$result") }
         sinks.forEach { sink ->
-            assertTrue(sink.eventLatch.await(2, TimeUnit.SECONDS))
-            assertEquals(listOf("initiate_pay", "purchase_success"), sink.names)
-            assertTrue("af_revenue" !in sink.parameters[0])
-            assertEquals(2.99, sink.parameters[1]["af_revenue"])
-            assertEquals("USD", sink.parameters[1]["af_currency"])
+            assertEquals(listOf("coin_pay_result","app_pay","app_coin_recharge","coin_pay_result","app_pay","app_coin_recharge"),sink.names)
+            val totals=sink.names.zip(sink.parameters).filter {it.first=="app_pay"}.map{it.second}
+            assertEquals(listOf("pending","success"),totals.map{it["pay_result"]})
+            assertEquals(setOf("order-1"),totals.map{it["pay_id"]}.toSet())
+            assertTrue(sink.parameters.all { "af_revenue" !in it })
+            assertEquals(listOf("GBP","GBP"),totals.map{it["currency"]})
         }
     }
+
     @Test
     fun `backend sink returns without waiting for network`() {
         val sink = BackendHttpAnalyticsSink(
@@ -215,7 +197,7 @@ class AppAnalyticsHubTest {
             identity = ClientIdentity("test.package", "1", 30),
             deviceId = { "device" },
         )
-        val call = Thread { sink.event("page_view", mapOf("page_name" to "video")) }.apply {
+        val call = Thread { sink.event("feed_home_view", mapOf("page_name" to "video")) }.apply {
             isDaemon = true
             start()
         }
@@ -241,7 +223,7 @@ class AppAnalyticsHubTest {
         ).apply {
             initialize()
             identify("user-1")
-            event("generate_result", mapOf("event_time" to 1L))
+            event("video_home_view", mapOf("event_time" to 1L))
         }
         assertEquals(1, store.read().size)
 
@@ -319,10 +301,10 @@ class AppAnalyticsHubTest {
             commonParameters = { mapOf("device_id" to "device-1", "app_version" to "1", "platform" to "android") },
         )
 
-        hub.track("page_view", mapOf("page_name" to "video"), "user-1")
+        hub.track("feed_home_view", mapOf("page_name" to "video"), "user-1")
 
         assertTrue(sink.eventLatch.await(1, TimeUnit.SECONDS))
-        assertEquals(listOf("page_view"), sink.names)
+        assertEquals(listOf("feed_home_view"), sink.names)
         assertEquals("device-1", sink.parameters.single()["device_id"])
         assertEquals("user-1", sink.parameters.single()["user_id"])
     }
@@ -343,12 +325,12 @@ class AppAnalyticsHubTest {
             }),
         )
 
-        hub.track("generate_result", userId = "user-1", onceKey = "task-1")
+        hub.track("video_home_view", userId = "user-1", onceKey = "task-1")
         assertTrue(rejected.await(1, TimeUnit.SECONDS))
 
         val retryQueue = BusinessEventQueue(8, dedupeStore = store)
-        retryQueue.track("generate_result", userId = "user-1", onceKey = "task-1")
-        assertEquals("generate_result", kotlinx.coroutines.runBlocking {
+        retryQueue.track("video_home_view", userId = "user-1", onceKey = "task-1")
+        assertEquals("video_home_view", kotlinx.coroutines.runBlocking {
             kotlinx.coroutines.withTimeout(1_000) { retryQueue.events.first().name }
         })
     }
@@ -410,7 +392,7 @@ class AppAnalyticsHubTest {
                 scope = scope,
             )
 
-            hub.track("page_view", emptyMap(), "old-user")
+            hub.track("feed_home_view", emptyMap(), "old-user")
             deviceId = "new-device"
             release.countDown()
 
@@ -422,7 +404,29 @@ class AppAnalyticsHubTest {
         }
     }
 
+    @Test fun `guest activation envelope uses device fallback while ordinary facts preserve guest identity`() {
+        val sink=CountingSink()
+        val hub=AppAnalyticsHub(BusinessEventQueue(8),listOf(sink),commonParameters={mapOf("login_type" to "anonymous","device_id" to "device")},scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined))
+        hub.identify("guest")
+        hub.trackProduct("app_active",userId="guest")
+        hub.trackProduct("feed_home_view",userId="guest")
+        assertEquals("",sink.parameters[0]["user_id"])
+        assertEquals("device",sink.parameters[0]["device_id"])
+        assertEquals("guest",sink.parameters[1]["user_id"])
+    }
+    @Test fun `delayed original owner event does not acquire replacement identity attributes`() {
+        val sink=CountingSink()
+        val hub=AppAnalyticsHub(BusinessEventQueue(8),listOf(sink),commonParameters={mapOf("login_type" to "account_pwd","side_type" to "B_side","is_ad_traffic" to 1,"device_id" to "installation")},scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined))
+        hub.identify("replacement")
+        hub.trackProduct("video_home_view",userId="original")
+        val fact=sink.parameters.single()
+        assertEquals("original",fact["user_id"])
+        assertEquals("installation",fact["device_id"])
+        assertTrue("login_type" !in fact && "side_type" !in fact && "is_ad_traffic" !in fact)
+    }
+
     private class CountingSink(expectedEvents: Int = 0) : AnalyticsSink {
+        override val platform = yumo.achat.core.analytics.AnalyticsPlatform.BACKEND
         val initializeCount = AtomicInteger()
         val eventLatch = CountDownLatch(expectedEvents)
         val names = java.util.Collections.synchronizedList(mutableListOf<String>())

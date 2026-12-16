@@ -72,18 +72,8 @@ class BillingRepository @Inject constructor(private val manager: BillingManager,
         val originalSession = sessions.current?.takeIf { it.userId == owner }
         val result = consume(purchase.purchaseToken, originalSession)
         if (!result.isSuccess || owner == null || sessions.current?.userId != owner) return
-        (tracked.businessOrderId ?: tracked.orderId)?.let { orderId ->
-            events.reportRecoveredPurchase(tracked, owner, orderId)
-        }
         if (originalSession != null && sessions.current?.epoch == originalSession.epoch) {
             (tracked.businessOrderId ?: tracked.orderId)?.let { mutableRecovered.emit(it) }
         }
     }
-}
-
-internal suspend fun EventTracker.reportRecoveredPurchase(tracked: PendingPurchaseRecord, owner: String, orderId: String) {
-    purchaseSuccessOnIo(paymentProperties("success", "google_play", "restored", "restored", tracked.productId,
-        orderId, "play_consumed", amount = tracked.priceAmountMicros?.takeIf { it >= 0 }?.toDouble()?.div(1_000_000),
-        currency = tracked.priceCurrencyCode) + mapOf("af_content_id" to tracked.productId),
-        owner, "play:$orderId:purchase_success")
 }

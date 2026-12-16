@@ -130,7 +130,7 @@ internal fun HistoryCard(entry:DramaHistoryEntry,modifier:Modifier,onClick:()->U
 }
 
 @Composable
-internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGateway,onOpen:(String,String?)->Unit,onSubscription:()->Unit,isVip:Boolean?, exposureGate:DramaExposureGate = remember { DramaExposureGate() }, onReady: () -> Unit = {}) {
+internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGateway,onOpen:(String,String?)->Unit,onSubscription:()->Unit,isVip:Boolean?, exposureGate:DramaExposureGate = remember { DramaExposureGate() },onReady:(Boolean)->Unit = {}) {
     val analytics = LocalDramaAnalytics.current
     val scope=rememberCoroutineScope()
     val posters=remember(gateway,details){DramaBannerLoader(scope,details::shortDramaDetail)}
@@ -138,6 +138,10 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
     var ads by remember(gateway){mutableStateOf<List<ShortDramaAd>>(emptyList())}
     var failed by remember(gateway){mutableStateOf(false)}
     var loading by remember(gateway){mutableStateOf(true)}
+    val readiness by rememberUpdatedState(onReady)
+    LaunchedEffect(loading,failed) {
+        if(!loading && !failed) { withFrameNanos {}; readiness(true) } else readiness(false)
+    }
     var revision by remember{mutableIntStateOf(0)}
     var info by remember(gateway){mutableStateOf<ShortDramaAd?>(null)}
     LaunchedEffect(gateway,revision) {
@@ -148,17 +152,15 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
             val response=gateway.shortDramaAds().take(6)
             currentCoroutineContext().ensureActive()
             ads=response
-            analytics.event("short_drama_load_result",properties + mapOf("is_success" to true,"item_count" to ads.size))
         }catch(e:CancellationException){throw e}
         catch(e:Exception){
             currentCoroutineContext().ensureActive()
             failed=true
-            analytics.event("short_drama_load_result",properties + mapOf("is_success" to false,"fail_reason" to dramaDiscoveryFailureReason(e)))
         }finally{loading=false}
     }
     if(loading){Box(Modifier.fillMaxWidth().height(457.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(color=DiscoveryCyan)};return}
     if(failed){TextButton(onClick={revision++}){Text(stringResource(R.string.drama_banner_retry),color=DiscoveryCyan)};return}
-    if(ads.isEmpty()){LaunchedEffect(gateway,revision){withFrameNanos { };onReady()};return}
+    if(ads.isEmpty())return
     LaunchedEffect(posters,ads){posters.load(ads.map {it.dramaId})}
     val looping=ads.size>1
     val initialPage=if(looping) (Int.MAX_VALUE/2/ads.size)*ads.size else 0
@@ -169,7 +171,6 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
     val posterWidth=with(density){(configuration.screenWidthDp.dp-80.dp).roundToPx()}.coerceAtLeast(1)
     val posterHeight=with(density){220.dp.roundToPx()}
     val imageReadiness=remember(posters){mutableStateMapOf<Int,Boolean>()}
-    LaunchedEffect(imageReadiness[pager.settledPage]) { if(imageReadiness[pager.settledPage]==true) {withFrameNanos { };onReady()} }
     val dragged by pager.interactionSource.collectIsDraggedAsState()
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var resumed by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
@@ -202,7 +203,7 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
         Box(Modifier.fillMaxWidth().heightIn(min=457.dp).shadow(12.dp,shape,clip=false,ambientColor=Color(0xFF8B5CF6).copy(alpha=.18f),spotColor=Color(0xFF8B5CF6).copy(alpha=.18f))
             .clip(shape).background(Brush.verticalGradient(listOf(Color(0xE6191136),Color(0xF2100C22),Color(0xFF090714))))
             .border(1.dp,Color(0xFFA855F7).copy(alpha=.3f),shape)
-            .dramaExposure(exposureGate,"banner:${ad.adId}","short_drama_banner_expose", mapOf("page" to "short_home","module" to "banner","banner_id" to ad.adId,"drama_id" to ad.dramaId,"position" to (virtualIndex%ads.size+1)),enabled = pager.settledPage == virtualIndex && !pager.isScrollInProgress && imageReadiness[virtualIndex] == true)) {
+            .dramaExposure(exposureGate,"banner:${ad.adId}","short_drama_banner_expose", dramaBannerProperties(ad, virtualIndex % ads.size + 1),enabled = pager.settledPage == virtualIndex && !pager.isScrollInProgress && imageReadiness[virtualIndex] == true)) {
             Column(Modifier.fillMaxWidth().heightIn(min=457.dp).padding(horizontal=20.dp).padding(top=8.dp,bottom=18.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                 Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center) {
                     when {
@@ -229,9 +230,8 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
                     .background(Brush.horizontalGradient(listOf(Color(0xFFAB28D6),DiscoveryMagenta,Color(0xFF7928CA))))
                     .border(1.dp,Color(0xFFF9A8D4).copy(alpha=.4f),RoundedCornerShape(16.dp))
                     .clickable(role=Role.Button){
-                        analytics.entrySource="short_banner";analytics.source="short";analytics.dramaId=ad.dramaId;analytics.episodeId=null
-                        analytics.event("feature_click",mapOf("action" to if(isVip==true)"short_drama_open" else "short_drama_subscribe","page_name" to "short","page_variant" to "short_home","source" to "short","module" to "banner","banner_id" to ad.adId,"drama_id" to ad.dramaId,"position" to (virtualIndex%ads.size+1),"entry_source" to "short_banner"))
-                        analytics.event("short_drama_banner_click",mapOf("page" to "short_home","module" to "banner","banner_id" to ad.adId,"drama_id" to ad.dramaId,"position" to (virtualIndex%ads.size+1),"entry_source" to "short_banner","action" to if(isVip==true)"play" else "subscribe"))
+                        analytics.entrySource="short_banner";analytics.source="short_home_banner";analytics.dramaId=ad.dramaId;analytics.episodeId=null
+                        analytics.event("short_drama_banner_click",dramaBannerProperties(ad, virtualIndex % ads.size + 1) + mapOf("entry_source" to "short_banner", "action" to if(isVip==true)"play" else "subscribe"))
                         if(isVip==true)onOpen(ad.dramaId,null) else onSubscription()
                     }
                     .padding(horizontal=16.dp,vertical=15.dp),contentAlignment=Alignment.Center) {
@@ -251,4 +251,14 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
     }
     info?.let {ad -> AlertDialog(onDismissRequest={info=null},containerColor=DramaGlass,title={Text(ad.title,color=Color.White)},
         text={Text(ad.description.ifBlank{ad.copy},color=Color(0xFFCBD5E1))},confirmButton={TextButton(onClick={info=null}){Text(stringResource(R.string.drama_close),color=DiscoveryCyan)}}) }
+}
+
+/** Shared by actual visible exposure and CTA click; membership only controls CTA routing. */
+internal fun dramaBannerProperties(ad: ShortDramaAd, position: Int): Map<String, Any> = buildMap {
+    put("page", "short_home")
+    put("module", "banner")
+    put("banner_id", ad.adId)
+    put("drama_id", ad.dramaId)
+    put("position", position)
+    yumo.achat.core.backend.shortDramaBannerType(ad.bannerType)?.let { put("banner_type", it) }
 }

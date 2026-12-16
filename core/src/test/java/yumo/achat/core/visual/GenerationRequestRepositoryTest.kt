@@ -15,6 +15,23 @@ import org.junit.Test
 import retrofit2.HttpException
 
 class GenerationRequestRepositoryTest {
+    @Test fun `accepted task without atomic debit never spends business cost as telemetry`() = runBlocking {
+        val events = yumo.achat.core.analytics.RecordingTracker(); val f = fixture(events)
+        f.api.response = { kind -> ApiResponse(0, data = taskValue(kind).copy(status = "succeeded", balanceBefore = null, chargedAmount = null, balanceAfter = null)) }
+        f.repo.submit(f.request)
+        val result = events.events.single { it.name == "app_image_generate" }
+        assertFalse(result.values.containsKey("cost_coin"))
+        assertFalse(result.values.containsKey("balance_after"))
+    }
+
+    @Test fun `terminal zero actual debit overrides positive quote and retains once identity`() = runBlocking {
+        val events = yumo.achat.core.analytics.RecordingTracker(); val f = fixture(events)
+        f.api.response = { kind -> ApiResponse(0, data = taskValue(kind).copy(status = "succeeded", diamondCost = 0, balanceBefore = kotlinx.serialization.json.JsonPrimitive(0), chargedAmount = kotlinx.serialization.json.JsonPrimitive(0), balanceAfter = kotlinx.serialization.json.JsonPrimitive(0))) }
+        f.repo.submit(f.request); f.repo.pending("user"); f.repo.pending("user")
+        val result = events.events.filter { it.name == "app_image_generate" }.single()
+        assertEquals(0L, result.values["cost_coin"])
+    }
+
     private class Storage : GenerationStorage {
         val file = File.createTempFile("vexora-test-", ".png").apply { writeBytes(byteArrayOf(1, 2, 3)); deleteOnExit() }
         val records = mutableMapOf<String, List<GenerationRequest>>()
@@ -50,13 +67,22 @@ class GenerationRequestRepositoryTest {
     @Test fun `上传受理与生成终态分开记录且恢复轮询不重复终态`() = runBlocking {
         val events = yumo.achat.core.analytics.RecordingTracker(); val f = fixture(events)
         val task = f.repo.submit(f.request)
-        assertEquals("upload_img_result", events.events.single().name)
-        assertEquals("task_submit", events.events.single().values["phase"])
+        assertTrue(events.events.isEmpty()) // Task acceptance is neither image completion nor a separate upload endpoint.
         val request = f.request.copy(task = task)
         f.repo.refresh(request); f.repo.pending("user"); f.repo.refresh(request)
-        val result = events.events.filter { it.name == "generate_result" }.single()
-        assertEquals(false, result.values["is_success"]); assertEquals(7L, result.values["diamond_cost"])
+        val result = events.events.filter { it.name == "app_image_generate" }.single()
+        assertEquals("fail", result.values["gen_result"]); assertEquals(7L, result.values["cost_coin"])
         assertEquals("user", result.user); assertNotNull(result.once)
+    }
+    @Test fun `video submission uses canonical name with stable request and no fabricated debit`() = runBlocking {
+        val events=yumo.achat.core.analytics.RecordingTracker();val f=fixture(events)
+        val request=f.request.copy(template=f.request.template.copy(mediaKind=MediaKind.VIDEO))
+        f.repo.submit(request)
+        val event=events.events.single()
+        assertEquals("face_swap_gen_submit",event.name)
+        assertEquals(request.key,event.values["gen_id"]);assertEquals("user",event.user)
+        assertFalse(event.values.containsKey("cost_coin"));assertFalse(event.values.containsKey("consume_coin"))
+        assertFalse(event.values.values.any{it.toString().contains("https://")})
     }
     @Test fun `无报价和负报价不上传零价允许且实际扣费遵从响应`() = runBlocking {
         for (prices in listOf(null, TemplatePrices(-1, 12), TemplatePrices(quality = 12))) {
@@ -196,6 +222,6 @@ class GenerationRequestRepositoryTest {
         assertTrue(f.repo.pending("other").isEmpty())
     }
     companion object {
-        private fun taskValue(kind: String) = VisualTask("task", "processing", kind, "fast", "template", 7, createdAt = "2026-09-10T00:00:00Z")
+        private fun taskValue(kind: String) = VisualTask("task", "processing", kind, "fast", "template", 7, createdAt = "2026-09-10T00:00:00Z", balanceBefore = kotlinx.serialization.json.JsonPrimitive(10), chargedAmount = kotlinx.serialization.json.JsonPrimitive(7), balanceAfter = kotlinx.serialization.json.JsonPrimitive(3))
     }
 }

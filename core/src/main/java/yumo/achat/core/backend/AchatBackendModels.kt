@@ -11,6 +11,8 @@ data class AuthSession(
     val sessionId: String,
     val isAnonymous: Boolean,
     val epoch: String = java.util.UUID.randomUUID().toString(),
+    /** True only when this authentication created the identity; absent on older servers. */
+    val isNewUser: Boolean? = null,
 )
 
 data class UserProfile(
@@ -43,6 +45,15 @@ data class UserCurrency(
     val diamondSpent: Int,
 )
 
+data class WalletTransactionEvidence(
+    val transactions: List<WalletTransaction>,
+    val complete: Boolean,
+    val ownerUserId: String,
+    val ownerEpoch: String,
+)
+
+data class WalletTransactionPage(val transactions: List<WalletTransaction>, val valid: Boolean)
+
 data class WalletTransaction(
     val id: String,
     val type: String,
@@ -53,6 +64,11 @@ data class WalletTransaction(
     val balanceAfter: Int?,
     val relatedId: String?,
     val relatedType: String?,
+    val hasAmount: Boolean = true,
+    val balanceBefore: Int? = null,
+    val subCategory: String? = null,
+    val userId: String? = null,
+    val appId: String? = null,
 )
 
 data class StorePaymentProvider(
@@ -243,6 +259,7 @@ data class VisualGenerationTask(
     val refunded: Boolean,
     val errorMessage: String?,
     val resource: VisualResource?,
+    val debitSnapshot: yumo.achat.core.wallet.WalletDebitSnapshot? = null,
 )
 
 data class AchatHomeData(

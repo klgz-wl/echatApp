@@ -9,7 +9,6 @@ internal class ForegroundAnalytics(
     private val firstLaunch: () -> Boolean,
     private val newSession: () -> Unit,
     private val schedule: (Long, () -> Unit) -> (() -> Unit),
-    private val launchSource: () -> String = { "unknown" },
 ) {
     private var cancelPending: (() -> Unit)? = null
     private var active = false
@@ -34,17 +33,15 @@ internal class ForegroundAnalytics(
             }
             segmentStart = nowElapsed()
             val first = firstLaunch()
-            events.track(
+            events.trackProduct(
                 "app_launch",
                 mapOf(
-                    "is_first_launch" to first,
                     "launch_type" to if (cold) "cold" else "warm",
-                    "source" to launchSource(),
                 ),
             )
-            if (!activeReported) {
+            if(!activeReported) {
                 events.trackProduct("app_active", mapOf("is_new_user" to first))
-                activeReported = true
+                activeReported=true
             }
             cold = false
         } else {
@@ -52,13 +49,6 @@ internal class ForegroundAnalytics(
             cancelPending = schedule(backgroundTimeoutMs) {
                 synchronized(this) {
                     if (active || ended) return@synchronized
-                    events.track(
-                        "app_exit",
-                        mapOf(
-                            "session_duration" to duration,
-                            "exit_reason" to "background_timeout",
-                        ),
-                    )
                     ended = true
                 }
             }

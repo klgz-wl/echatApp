@@ -35,6 +35,22 @@ class DramaPlaybackClientTest {
         }
         client.unlockDramaEpisode("token","d","e",5,"purchase-key")
     }
+    @Test fun `unlock carries original debit on replay and ignores malformed telemetry`() = server { client, http ->
+        var response="""{"data":{"is_unlocked":true,"unlock_id":"original","balance_before":3,"charged_amount":3,"balance_after":0}}"""
+        var calls=0
+        http.createContext("/api/v1/short-dramas/d/episodes/e/unlock") { e -> calls++; respond(e,response) }
+        val original=client.unlockDramaEpisodeResult("token","d","e",5,"key")
+        assertEquals(3L,original.debit?.chargedAmount);assertEquals(0L,original.debit?.balanceAfter)
+        assertEquals(original,client.unlockDramaEpisodeResult("token","d","e",5,"key"))
+        for (fields in listOf("",",\"balance_before\":3",",\"balance_before\":3,\"charged_amount\":2,\"balance_after\":0")) {
+            response="""{"data":{"is_unlocked":true$fields}}"""
+            val result=client.unlockDramaEpisodeResult("token","d","e",5,"key")
+            assertTrue(result.isUnlocked);assertNull(result.debit);assertNull(result.unlockId)
+        }
+        response="""{"data":{"is_unlocked":false,"balance_before":3,"charged_amount":3,"balance_after":0}}"""
+        assertThrows(HomeFeedServiceException::class.java) { client.unlockDramaEpisodeResult("token","d","e",5,"key") }
+        assertEquals(6,calls)
+    }
     @Test fun `formal media and subtitle resolvers reject preview grants redirects and external origins`() = server { client, http ->
         http.createContext("/api/v1/short-dramas/media/full") { e -> respond(e,"""{"data":{"url":"https://cdn.example/video","expires_at":"soon","grant_type":"preview"}}""") }
         http.createContext("/api/v1/short-dramas/media/redirect") { e -> e.responseHeaders.add("Location","https://evil.example"); e.sendResponseHeaders(302,-1); e.close() }

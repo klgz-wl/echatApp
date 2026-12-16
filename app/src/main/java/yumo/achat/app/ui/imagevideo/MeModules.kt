@@ -150,13 +150,11 @@ internal fun DiamondHistoryScreen(loadPage: suspend (Int) -> List<WalletTransact
                 hasMore = result.size >= 20
                 if (page == 1) refreshRevision++
                 failed = false
-                analytics.event("records_load_result", mapOf("source" to "records", "operation" to operation, "is_retry" to retry, "is_success" to true))
                 loading = false; refreshing = false
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 if (currentCoroutineContext().isActive && serial == requestSerial) {
                     failed = true; loading = false; refreshing = false
-                    analytics.event("records_load_result", mapOf("source" to "records", "operation" to operation, "is_retry" to retry, "is_success" to false, "fail_reason" to "unavailable"))
                 }
             }
         }
