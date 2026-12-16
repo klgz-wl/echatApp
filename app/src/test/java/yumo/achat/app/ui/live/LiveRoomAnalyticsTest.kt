@@ -24,11 +24,12 @@ class LiveRoomAnalyticsTest {
   var ended=false
   var paidUntil="2026-11-27T00:03:00Z"
   var endReason=""
+  var onlineCount:Long?=null
   var snapshotEvents=JSONArray()
   var snapshotReads=0
   val instances=mutableMapOf<String,String>()
   override suspend fun request(method:String,path:String,body:JSONObject?):JSONObject=when {
-   path.endsWith("/visits")->enterFailure?.let{throw it}?:JSONObject().put("visit_id","visit").put("room_id","room").put("client_instance_id",body!!.getString("client_instance_id")).put("server_time","2026-11-27T00:00:00Z").put("routine_assets",JSONArray().put(asset()))
+   path.endsWith("/visits")->enterFailure?.let{throw it}?:JSONObject().put("visit_id","visit").put("room_id","room").put("client_instance_id",body!!.getString("client_instance_id")).put("server_time","2026-11-27T00:00:00Z").put("routine_assets",JSONArray().put(asset())).apply{onlineCount?.let{put("audience",JSONObject().put("display_count",it))}}
    path.endsWith("/heartbeat")->JSONObject().put("client_instance_id",body!!.getString("client_instance_id")).put("visit_status","active").put("server_time","2026-11-27T00:00:00Z")
    path.contains("/snapshot?")->JSONObject().also{snapshotReads++}.put("next_seq",snapshotEvents.length()+1).put("events",JSONArray((0 until snapshotEvents.length()).filter{snapshotEvents.getJSONObject(it).getLong("seq")>path.substringAfter("after_seq=").toLong()}.map{snapshotEvents.getJSONObject(it)})).put("routine_revision",0).put("routine_assets",JSONArray().put(asset()))
    path.contains("/action-queue?")->JSONObject().put("generation","123e4567-e89b-12d3-a456-426614174000").put("revision",0).put("prepare",JSONArray())
@@ -239,6 +240,19 @@ class LiveRoomAnalyticsTest {
     val reports=events.values.filter{it.first=="live_private_room_balance_runout"}
     assertEquals(1,reports.size)
     if(balance==null)assertFalse(reports.single().second.containsKey("last_balance"))else assertEquals(balance,reports.single().second["last_balance"])
+    room.close()
+   }finally{scope.cancel()}
+  }
+ }
+ @Test fun anchorExposureOmitsUnknownOnlineCountAndPreservesActualZero()=runBlocking {
+  for(count in listOf<Long?>(null,0L,27L)) {
+   val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+   try {
+    val api=Api().apply{onlineCount=count};val events=Events()
+    val room=LiveRoomController(api,scope,MemoryLiveOperationStore(),"persona","Name",null,elapsedMillis={100},analytics=LiveAnalytics(events,{"user"}))
+    room.enter();room.rendered()
+    val properties=events.values.single{it.first=="live_room_anchor_expose"}.second
+    if(count==null)assertFalse(properties.containsKey("online_count"))else assertEquals(count,properties["online_count"])
     room.close()
    }finally{scope.cancel()}
   }

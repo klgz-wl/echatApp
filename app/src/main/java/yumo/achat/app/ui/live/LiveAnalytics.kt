@@ -14,6 +14,12 @@ internal class LiveAnalytics(
     /** Add a retained feature/account owner fence without substituting its original identity. */
     fun withOwner(check: () -> Boolean): LiveAnalytics = LiveAnalytics(tracker, userId) { isOwner() && check() }
 
+    /** Product proxy receipt: an accepted report click means received, without a separate backend request. */
+    fun reportClicked(properties: Map<String, Any>) {
+        val frozen=properties.toMap()+mapOf("source" to "live_room")
+        if(eventAccepted("live_report_click",frozen)) event("live_report_submit",frozen+mapOf("submit_result" to "success"))
+    }
+
     fun event(name: String, properties: Map<String, Any> = emptyMap(), onceKey: String? = null) {
         eventAccepted(name,properties,onceKey)
     }

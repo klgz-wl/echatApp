@@ -135,12 +135,12 @@ class ShortDramaPlaybackController(
     private var rechargeConfirmed=false
 
     /** Returns true only when this explicit episode purchase needs the Top Up route. */
-    fun watchPaidEpisode(balance:Int):Boolean {
+    fun watchPaidEpisode(balance:Int,analyticsBalanceKnown:Boolean=true):Boolean {
         if(closed || loading || action !in setOf(DramaPlaybackAction.UnlockRequired,DramaPlaybackAction.TopUpRequired))return false
         val e=episode ?: return false
         val amount=e.amount?.takeIf {it>0} ?: return false
         if(accessAction(e.accessReason)==DramaPlaybackAction.VipRequired)return false
-        analytics.event("short_next_ep_check_coin",contentProperties()+dramaEpisodeRights(e)+mapOf("next_episode_id" to e.episodeId,"need_coin" to amount,"user_coin" to balance,"coin_balance_status" to if(balance>=amount && action!=DramaPlaybackAction.TopUpRequired)"sufficient" else "insufficient"))
+        if(analyticsBalanceKnown)analytics.event("short_next_ep_check_coin",contentProperties()+dramaEpisodeRights(e)+mapOf("next_episode_id" to e.episodeId,"need_coin" to amount,"user_coin" to balance,"coin_balance_status" to if(balance>=amount && action!=DramaPlaybackAction.TopUpRequired)"sufficient" else "insufficient"))
         if(balance<amount || action==DramaPlaybackAction.TopUpRequired) {
             rechargeEpisode=RechargeEpisode(requireNotNull(dramaId),e.episodeId,amount)
             action=DramaPlaybackAction.TopUpRequired

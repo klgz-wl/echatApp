@@ -638,4 +638,17 @@ class ShortDramaPlaybackControllerTest {
             assertTrue(gateway.keys.isEmpty());c.close()
         } finally {scope.cancel()}
     }
+    @Test fun unknownDisplayWalletDoesNotBecomeZeroCoinAnalyticsOrChangeExistingPurchaseDecision() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        try {
+            val gateway=Gateway().apply {unlocked=false;vipA=false;reason="EPISODE_LOCKED"}
+            val events=OutcomeEvents()
+            val c=ShortDramaPlaybackController(gateway,scope,Store()).apply {analytics=DramaAnalytics(events){"user"}}
+            c.start("d","a")
+            assertTrue(c.watchPaidEpisode(0,analyticsBalanceKnown=false))
+            assertTrue(events.values.none{it.first=="short_next_ep_check_coin"})
+            assertTrue(gateway.keys.isEmpty());assertEquals(0,gateway.plays)
+            c.close()
+        }finally{scope.cancel()}
+    }
 }

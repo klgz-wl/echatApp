@@ -28,6 +28,7 @@ internal data class LiveRoomState(
  val commentSentSerial:Long=0,val lastSentComment:String?=null,
  val giftSuccessSerial:Long=0,val error:String?=null,val busy:Boolean=false,val muted:Boolean=false,val elapsedSeconds:Long=0,
  val requiresRecharge:Boolean=false,val showEndConfirmation:Boolean=false,val giftPanelVisible:Boolean=false,val privateUnavailableNotice:Boolean=false,
+ val audienceKnown:Boolean=false,
 )
 internal class LiveRoomController(
  private val gateway:LiveGateway,private val scope:CoroutineScope,private val store:LiveOperationStore,
@@ -127,7 +128,7 @@ internal class LiveRoomController(
   if(!renderedModes.add(mode))return
   if(stayStarted==null)stayStarted=elapsedMillis()
   roomEvent("live_room_view",mapOf("load_duration" to (elapsedMillis()-roomRequestedAt).coerceAtLeast(0)))
-  roomEvent("live_room_anchor_expose",mapOf("anchor_name" to state.name,"online_count" to state.audience))
+  roomEvent("live_room_anchor_expose",buildMap<String,Any>{put("anchor_name",state.name);if(state.audienceKnown)put("online_count",state.audience)})
  }
  fun leaveFact(type:String){val start=stayStarted?:return;stayStarted=null;roomEvent("live_leave",mapOf("stay_duration" to (elapsedMillis()-start).coerceAtLeast(0),"leave_type" to type))}
  fun closeClicked(){roomEvent("live_close_room_click",mapOf("stay_duration" to (stayStarted?.let{elapsedMillis()-it}?:0L).coerceAtLeast(0)))}
@@ -165,6 +166,7 @@ internal class LiveRoomController(
  }
  private fun path(value:String)=URLEncoder.encode(value,"UTF-8").replace("+","%20")
  private suspend fun req(method:String,route:String,body:JSONObject?=null)=gateway.request(method,route,body)
+ private fun audienceCount(data:JSONObject):Long? = (data.optJSONObject("audience")?.opt("display_count") as? Number)?.toString()?.toLongOrNull()?.takeIf{it>=0}
  private fun valid()=live&&foreground
  private fun privatePublication(session:String,mode:Long)=valid()&&privatePageAuthorized&&privateMode==mode&&state.privateActive&&state.phase==LiveRoomPhase.PRIVATE&&state.sessionId==session
  private fun clock(data:JSONObject){data.optString("server_time").takeIf{it.isNotBlank()}?.let{serverMillis=liveTime(it);serverElapsed=elapsedMillis()}}
@@ -179,7 +181,8 @@ internal class LiveRoomController(
    require(data.getString("client_instance_id")==clientId)
    roomId=data.getString("room_id");clock(data);val visit=data.getString("visit_id");require(visit.isNotBlank())
    routineRevision=if(data.has("routine_revision"))LiveParsers.number(data,"routine_revision")else 0;publicRoutines=data.optJSONArray("routine_assets")?:JSONArray();routines=publicRoutines
-   state=state.copy(visitId=visit,audience=data.optJSONObject("audience")?.optLong("display_count")?:0,phase=LiveRoomPhase.PUBLIC)
+   val audience=audienceCount(data)
+   state=state.copy(visitId=visit,audience=audience?:0,audienceKnown=audience!=null,phase=LiveRoomPhase.PUBLIC)
    Unit
    heartbeat();startHeartbeat();startNotifications();startPolling()
    lock.withLock{snapshot();refreshQueue();nextRoutine()}
@@ -250,7 +253,7 @@ internal class LiveRoomController(
     if(messages.any{it.id==eventId||(messageId!=null&&it.messageId==messageId)})continue
     if(state.privateActive)continue
     val text=payload.optString("text").ifBlank{payload.optString("gift_name")};if(text.isNotBlank()){val id=e.getString("event_id");if(messages.none{it.id==id})messages+=LiveChatMessage(id,payload.optString(if(kind=="gift_notice")"sender_display_name" else "name").trim().ifBlank{payload.optString("nickname").trim()},text,messageId=messageId,gift=kind=="gift_notice",giftId=payload.optString("gift_id").takeIf{kind=="gift_notice"&&it.isNotBlank()},giftScope=if(kind=="gift_notice")if(session.isBlank())"public"else"private" else null,giftIcon=if(kind=="gift_notice")giftIcons[(if(session.isBlank())"public"else"private") to payload.optString("gift_id")]else null)}
-   };cursor=next;state=state.copy(messages=messages.takeLast(100),audience=data.optJSONObject("audience")?.optLong("display_count")?:state.audience)
+   };cursor=next;val audience=audienceCount(data);state=state.copy(messages=messages.takeLast(100),audience=audience?:state.audience,audienceKnown=if(data.has("audience"))audience!=null else state.audienceKnown)
   }while(events.length()==100)
  }
  private val giftIcons=mutableMapOf<Pair<String,String>,String?>()

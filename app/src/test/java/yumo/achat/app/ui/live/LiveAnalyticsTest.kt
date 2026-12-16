@@ -45,6 +45,29 @@ class LiveAnalyticsTest {
             override fun track(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) { error("sink down") }
         }, { "owner" }).event("live_mute_click")
     }
+    @Test fun `accepted report click emits both events with same frozen context and success without category`() {
+        val records=mutableListOf<Triple<String,Map<String,Any>,String?>>()
+        val tracker=object:EventTracker {
+            override fun track(name:String,parameters:Map<String,Any>,userId:String?,onceKey:String?)=Unit
+            override fun trackProduct(name:String,parameters:Map<String,Any>,userId:String?,onceKey:String?){records+=Triple(name,parameters,userId)}
+        }
+        val analytics=LiveAnalytics(tracker,{"owner"})
+        analytics.reportClicked(mapOf("room_id" to "room","room_type" to "private","anchor_id" to "anchor","source" to "home","report_type" to "other"))
+        assertEquals(listOf("live_report_click","live_report_submit"),records.map{it.first})
+        assertTrue(records.all{it.second["room_id"]=="room"&&it.second["room_type"]=="private"&&it.second["anchor_id"]=="anchor"&&it.second["source"]=="live_room"&&it.third=="owner"})
+        assertEquals("success",records.last().second["submit_result"])
+        assertTrue(records.none{it.second.containsKey("report_type")})
+    }
+    @Test fun `stale report owner or failed click observation never fabricates submit and exceptions stay isolated`() {
+        val recorder=Recorder()
+        LiveAnalytics(recorder,{"old"},{false}).reportClicked(mapOf("room_id" to "room"));assertNull(recorder.user)
+        var attempts=0
+        val throwing=object:EventTracker {
+            override fun track(name:String,parameters:Map<String,Any>,userId:String?,onceKey:String?)=Unit
+            override fun trackProduct(name:String,parameters:Map<String,Any>,userId:String?,onceKey:String?){attempts++;error("sink failed")}
+        }
+        LiveAnalytics(throwing,{"owner"}).reportClicked(mapOf("room_id" to "room"));assertEquals(1,attempts)
+    }
     private class Recorder: EventTracker {
         var properties = emptyMap<String, Any>(); var user: String? = null; var product = false
         override fun track(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) = Unit

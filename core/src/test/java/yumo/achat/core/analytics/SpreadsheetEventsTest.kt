@@ -94,6 +94,7 @@ class SpreadsheetEventsTest {
             val tracker=RecordingTracker()
             tracker.spreadsheetPaymentResult(false,result,mapOf("entry_source" to "generation","business_source" to "video","af_order_id" to "original-order","af_price" to 3.5,"af_currency" to "EUR","pay_method" to "google_play","coin_amount" to 120L),"original-owner","original-order")
             val detail=tracker.events.single()
+            assertEquals(result=="success",detail.values.containsKey("coin_amount"))
             assertEquals("generation",detail.values["source"])
             assertEquals("video",detail.values["business_source"])
             val totals=projectSpreadsheetEvents(detail.name,detail.values)
@@ -110,5 +111,20 @@ class SpreadsheetEventsTest {
         assertEquals("generation",image["source"])
         assertTrue(projectSpreadsheetEvents("coin_pay_result",image+mapOf("pay_result" to "success")).all{it.parameters["source"]=="other"})
         assertFalse(spreadsheetPaymentParameters(input+mapOf("business_source" to "unrecognized"),false).containsKey("business_source"))
+    }
+    @Test fun imageRechargeUsesExplicitCategoryAndKnownImageEntryWhileUnknownHistoryStaysOther() {
+        for(result in listOf("pending","fail","cancel","success")) {
+            val tracker=RecordingTracker()
+            tracker.spreadsheetPaymentResult(false,result,mapOf("source" to "generation","business_source" to "image","coin_amount" to 99L),"owner","order")
+            val detail=tracker.events.single()
+            assertEquals("generation",detail.values["source"])
+            assertEquals(result=="success",detail.values.containsKey("coin_amount"))
+            val totals=projectSpreadsheetEvents(detail.name,detail.values)
+            assertTrue(totals.all{it.parameters["source"]=="image"})
+            assertEquals(if(result=="success")99L else 0L,(totals.single{it.name=="app_coin_recharge"}.parameters["coin_gain"] as Number).toLong())
+        }
+        val input=mapOf<String,Any>("pay_id" to "old","pay_result" to "success")
+        assertTrue(projectSpreadsheetEvents("coin_pay_result",input+mapOf("source" to "image_balance")).all{it.parameters["source"]=="image"})
+        assertTrue(projectSpreadsheetEvents("coin_pay_result",input+mapOf("source" to "generation")).all{it.parameters["source"]=="other"})
     }
 }

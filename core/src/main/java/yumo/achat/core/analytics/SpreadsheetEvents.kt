@@ -1,7 +1,7 @@
 package yumo.achat.core.analytics
 
 fun spreadsheetBusinessSource(value: Any?): String? = (value as? String)?.takeIf {
-    it in setOf("video","live","shortdrama","play","mine","other")
+    it in setOf("video","image","live","shortdrama","play","mine","other")
 }
 
 /** Normalizes a real payment fact; never performs checkout, fulfillment or FX conversion. */
@@ -25,7 +25,8 @@ fun EventTracker.spreadsheetPaymentStart(subscription: Boolean, values: Map<Stri
 fun EventTracker.spreadsheetPaymentResult(subscription: Boolean, result: String, values: Map<String, Any>, owner: String, identity: String) {
     if(result !in setOf("success", "fail", "cancel", "pending")) return
     runCatching {
-        val normalized = spreadsheetPaymentParameters(values, subscription)
+        val base = spreadsheetPaymentParameters(values, subscription)
+        val normalized = if(result=="success")base else base-"coin_amount"
         val code = if (result == "success") "" else normalized["error_code"]?.toString()?.takeIf(String::isNotBlank)
             ?: if (result == "fail") "payment_failed" else ""
         val message = if (result == "success" || code.isEmpty()) "" else normalized["error_msg"]?.toString()?.takeIf(String::isNotBlank)
@@ -58,6 +59,7 @@ fun projectSpreadsheetEvents(name: String, p: Map<String, Any>): List<Spreadshee
         p["source"].toString().contains("short") -> "shortdrama"
         p["source"].toString().contains("live") -> "live"
         p["source"].toString().contains("face_swap") || p["source"].toString().contains("video") -> "video"
+        p["source"].toString().contains("image") -> "image"
         p["source"].toString().contains("profile") || p["source"] == "main" -> "mine"
         else -> "other"
     }

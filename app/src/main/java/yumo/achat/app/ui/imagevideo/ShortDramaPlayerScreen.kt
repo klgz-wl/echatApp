@@ -73,11 +73,11 @@ internal fun DramaPlaybackVisibility(controller: ShortDramaPlaybackController, v
 @Composable
 internal fun ShortDramaPlayerRoute(dramaId: String, userId: String, ownerKey: String,
     gateway: ShortDramaPlaybackGateway, viewModel: ShortDramaPlayerViewModel,
-    onBack: () -> Unit, onSubscription: () -> Unit, onTopUp: () -> Unit, preferredEpisodeId: String? = null, requestId: String = "$dramaId|$preferredEpisodeId", balance: Int = 0) {
+    onBack: () -> Unit, onSubscription: () -> Unit, onTopUp: () -> Unit, preferredEpisodeId: String? = null, requestId: String = "$dramaId|$preferredEpisodeId", balance: Int = 0, analyticsBalanceKnown: Boolean = true) {
     val controller = viewModel.bind(ownerKey, userId, dramaId, gateway,LocalDramaAnalytics.current,analyticsPage="short_drama_player")
     DramaPlaybackVisibility(controller, viewModel)
     LaunchedEffect(controller, requestId) { viewModel.openRequest(controller,requestId,dramaId,preferredEpisodeId) }
-    ShortDramaPlayerScreen(controller, onBack, onSubscription, onTopUp, balance=balance)
+    ShortDramaPlayerScreen(controller, onBack, onSubscription, onTopUp, balance=balance, analyticsBalanceKnown=analyticsBalanceKnown)
 }
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
@@ -85,7 +85,7 @@ internal fun ShortDramaPlayerRoute(dramaId: String, userId: String, ownerKey: St
 internal fun ShortDramaPlayerScreen(controller: ShortDramaPlaybackController, onBack: () -> Unit,
     onSubscription: () -> Unit, onTopUp: () -> Unit,
     videoContent: (@Composable (ShortDramaPlaybackController, Modifier, Long, Int) -> Unit)? = null,
-    balance: Int = 0) {
+    balance: Int = 0, analyticsBalanceKnown: Boolean = true) {
     val analytics = LocalDramaAnalytics.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val eventProperties = buildMap<String, Any> {
@@ -145,7 +145,7 @@ internal fun ShortDramaPlayerScreen(controller: ShortDramaPlaybackController, on
         if (vipGate) DramaVipGate(subscribe)
         else if (paidGate) DramaPaidEpisodeGate(detail,requireNotNull(episode),controller.errorCode=="PRICE_CHANGED",
             onWatch={
-                commerceContext(); if(controller.watchPaidEpisode(balance))topUp()
+                commerceContext(); if(controller.watchPaidEpisode(balance,analyticsBalanceKnown))topUp()
             },onClose=onBack)
         else Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(20.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

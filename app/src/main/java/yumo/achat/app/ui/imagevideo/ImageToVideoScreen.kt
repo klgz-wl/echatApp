@@ -224,7 +224,7 @@ internal fun balanceTopUpEntrySource(
     else -> "main"
 }
 
-internal fun generationRechargeBusinessSource(modality:String?):String? = when(modality) { "video" -> "video"; "image" -> "other"; else -> null }
+internal fun generationRechargeBusinessSource(modality:String?):String? = when(modality) { "video" -> "video"; "image" -> "image"; else -> null }
 
 internal fun insufficientBalanceTopUpEntrySource(): String = "generation"
 
@@ -2250,6 +2250,7 @@ private fun ImageToVideoHomeScreen(
                     onBack = { refreshDiamondBalance(); dramaViewModel.release(); selectedDramaEpisodeId=null; destination = ImageToVideoDestination.Templates; selectedNavigation = if(shortMenuEnabled)4 else 0 },
                     preferredEpisodeId = selectedDramaEpisodeId, requestId = "$dramaOwnerKey:$dramaNavigationSerial",
                     balance = backendState.diamondBalance,
+                    analyticsBalanceKnown = backendState.diamondBalanceKnown,
                     onSubscription = {
                         subscriptionReturnDestination = ImageToVideoDestination.ShortDramaPlayer
                         subscriptionEntrySource = "short_drama_vip"
