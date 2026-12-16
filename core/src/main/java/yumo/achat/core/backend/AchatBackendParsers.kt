@@ -321,6 +321,9 @@ object AchatBackendParsers {
 
     fun parseVisualGenerationTask(json: String): VisualGenerationTask {
         val data = dataObject(json)
+        val debit = yumo.achat.core.wallet.WalletDebitSnapshot.fromJson(data)
+        val chargeOnly = if(!data.has("balance_before") && !data.has("balance_after"))
+            (data.opt("charged_amount") as? Number)?.toString()?.toLongOrNull()?.takeIf {it>=0} else null
         return VisualGenerationTask(
             taskId = data.getString("task_id"),
             status = data.optNullableString("status") ?: "",
@@ -335,7 +338,8 @@ object AchatBackendParsers {
             refunded = data.optBoolean("refunded", false),
             errorMessage = data.optNullableString("error_message"),
             resource = data.optJSONObject("resource")?.let(::parseTaskResourceObject),
-            debitSnapshot = yumo.achat.core.wallet.WalletDebitSnapshot.fromJson(data),
+            debitSnapshot = debit,
+            confirmedChargedAmount = debit?.chargedAmount ?: chargeOnly,
         )
     }
 

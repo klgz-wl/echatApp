@@ -317,7 +317,7 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
     }
 
     suspend fun buy(productId: String, source: String, product: yumo.achat.core.wallet.CoinProduct? = null,
-        expectedEpoch:String? = sessions.current?.epoch, triggerContext: Map<String, String>? = null) = guarded { session ->
+        expectedEpoch:String? = sessions.current?.epoch, triggerContext: Map<String, String>? = null, businessSource: String? = null) = guarded { session ->
         // Capture at the call boundary, before waiting for this engine's mutex.
         if(expectedEpoch==null || session.epoch!=expectedEpoch)return@guarded
         if (config.baseUrl.isBlank()) {
@@ -417,7 +417,7 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
             quotePrice = product?.displayPrice, quoteCurrency = product?.currency,
             originalCoinAmount = product?.takeIf { it.id == productId && !it.subscription }?.orderCoinAmount,
             officialFallbackProductId = product?.googleProductId?.takeIf { it.isNotBlank() },
-            orderCreationSource = orders.creationSource, orderCreationTrigger = source, productType = "diamond", orderTriggerContext = triggerContext?.toMap())
+            orderCreationSource = orders.creationSource, orderCreationTrigger = source, productType = "diamond", orderTriggerContext = triggerContext?.toMap(), businessSource = spreadsheetBusinessSource(businessSource), creationProcessId = PaymentProcessEvidence.id, creationNanos = System.nanoTime())
         save(record, session, false)
         create(record, session)
     }
@@ -934,6 +934,7 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
         paymentProperties(status, record.initialized?.channelCode ?: "unknown", "SERVICE", record.source, record.productId,
             record.orderId, stage, reason) + paymentPriceProperties(record.quotePrice, record.quoteCurrency, record.quoteSource) +
             mapOf("af_content_id" to (record.initialized?.sdkParams?.productId?.takeIf { it.isNotBlank() } ?: record.productId)) +
+            (spreadsheetBusinessSource(record.businessSource)?.let {mapOf("business_source" to it)} ?: emptyMap()) +
             (record.fulfilledCoinAmount?.takeIf { status == "success" }?.let { mapOf("coin_amount" to it) } ?: emptyMap())
     suspend fun shown(key: String) = guarded { session ->
         val record = current(key, session) ?: return@guarded

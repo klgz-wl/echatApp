@@ -209,6 +209,17 @@ class GenerationAnalyticsTest {
         assertEquals("",tracker.single("app_image_generate").parameters["character_id"])
     }
 
+    @Test fun `unknown wallet never becomes zero or insufficient and a calculated zero remains real zero`() {
+        val context=GenerationAnalyticsContext("template","","video","video_home_feed","fast",9)
+        val tracker=RecordingTracker();val analytics=GenerationAnalytics(tracker){"owner"}
+        analytics.clickGenerate(context,"unknown",null,false);analytics.checkCoins(context,null,9)
+        assertFalse(tracker.single("face_swap_gen_click").parameters.containsKey("coin_balance"))
+        assertEquals(0,tracker.named("face_swap_check_coin_result").size)
+        analytics.checkCoins(context,0,9)
+        assertEquals(0,tracker.single("face_swap_check_coin_result").parameters["user_coin"])
+        assertEquals("insufficient",tracker.single("face_swap_check_coin_result").parameters["coin_balance_status"])
+    }
+
     private fun task(status: String) = VisualGenerationTask(
         taskId = "task-1", status = status, modality = "video", quality = "fast",
         templateId = "template-1", diamondCost = 9, estimatedPollIntervalSeconds = null,

@@ -53,24 +53,32 @@ class PurchaseRouter @Inject constructor(private val dispatcher: PurchaseFlowDis
         }
     }
 
-    fun buy(activity: Activity, product: CoinProduct, source: String, triggerContext: Map<String, String>? = null, isPresentationValid: () -> Boolean = { true }) {
-        if (!isPresentationValid()) return
-        val session = sessions.current ?: return
+    fun buy(activity: Activity, product: CoinProduct, source: String, triggerContext: Map<String, String>? = null, businessSource: String? = null, isPresentationValid: () -> Boolean = { true }) {
+        launchBuy(activity,product,source,triggerContext,businessSource,isPresentationValid)
+    }
+    suspend fun buyAwait(activity: Activity, product: CoinProduct, source: String, triggerContext: Map<String, String>? = null, businessSource: String? = null, isPresentationValid: () -> Boolean = { true }) {
+        // Joining does not transfer the process-owned payment job to the UI caller.
+        launchBuy(activity,product,source,triggerContext,businessSource,isPresentationValid)?.join()
+    }
+
+    private fun launchBuy(activity: Activity, product: CoinProduct, source: String, triggerContext: Map<String, String>? = null, businessSource: String? = null, isPresentationValid: () -> Boolean = { true }): Job? {
+        if (!isPresentationValid()) return null
+        val session = sessions.current ?: return null
         val payment=payments.state.value.takeIf { it.epoch==session.epoch && (it.record==null||it.record.userId==session.userId) }
             ?: PaymentViewState(epoch=session.epoch)
         val purchase=purchases.state.value.takeIf{it.epoch==session.epoch}?:CoinPurchaseState(epoch=session.epoch)
         if (busy.value || payment.busy || payment.checkoutVisible ||
             (payment.record?.let { it.stage==PaymentStage.OFFICIAL_READY && !it.officialLaunchRequiresUserAction }==true && isPresentationValid()) ||
-            blocksTopUpPurchase(purchase,payment,session.userId)) return
+            blocksTopUpPurchase(purchase,payment,session.userId)) return null
         val epoch = session.epoch
         val orderContext = triggerContext?.toMap()
         suspend fun executeCurrent(action:suspend ()->Unit) {
             if(!isPresentationValid()||sessions.current?.epoch!=epoch||activity.isFinishing||activity.isDestroyed)return
             action()
         }
-        dispatcher.dispatch(scope,
-            service={executeCurrent { service.buy(product,source,orderContext) }},
-            legacy={executeCurrent { legacy.buy(activity,product,source,isPresentationValid,orderContext) }})
+        return dispatcher.dispatchJob(scope,
+            service={executeCurrent { service.buy(product,source,orderContext,businessSource) }},
+            legacy={executeCurrent { legacy.buy(activity,product,source,isPresentationValid,orderContext,businessSource) }})
     }
 
     /** A fresh explicit click may continue the original READY order; no new order is created. */

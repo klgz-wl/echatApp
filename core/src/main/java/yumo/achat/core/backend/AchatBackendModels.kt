@@ -260,6 +260,8 @@ data class VisualGenerationTask(
     val errorMessage: String?,
     val resource: VisualResource?,
     val debitSnapshot: yumo.achat.core.wallet.WalletDebitSnapshot? = null,
+    /** Original charged_amount for calculation only; never the task quote. */
+    val confirmedChargedAmount: Long? = debitSnapshot?.chargedAmount,
 )
 
 data class AchatHomeData(

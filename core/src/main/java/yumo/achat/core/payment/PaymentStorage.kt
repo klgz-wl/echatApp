@@ -45,6 +45,9 @@ import javax.inject.Singleton
     val selectionReleased:Boolean = false,
     val originalCoinAmount: Long? = null,
     val orderTriggerContext: Map<String, String>? = null,
+    val businessSource: String? = null,
+    val creationProcessId: String? = null,
+    val creationNanos: Long? = null,
 
 ) {
     val fulfilledCoinAmount: Long? get() = originalCoinAmount?.takeIf { stage == PaymentStage.SUCCESS && it >= 0 && productType != "membership" }
@@ -121,3 +124,10 @@ fun PaymentRecord.canReleaseUnconfirmedSelection(checkoutVisible: Boolean = fals
 
 fun allowsUnconfirmedPaymentReplacement(state: PaymentViewState): Boolean =
     !state.busy && !state.storageFailed && state.record?.canReleaseUnconfirmedSelection(state.checkoutVisible) == true
+
+/** Local freshness proof only, never sent to payment providers. */
+object PaymentProcessEvidence {
+    val id: String = java.util.UUID.randomUUID().toString()
+    fun fresh(record: PaymentRecord, preparedAt: Long): Boolean =
+        record.creationProcessId == id && record.creationNanos?.let { it >= preparedAt } == true && !record.recoveryRequired
+}

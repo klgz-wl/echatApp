@@ -100,4 +100,11 @@ class BottomNavigationRoutingTest {
             route,
         )
     }
+    @Test fun `creation recharge business category uses explicit modality without changing button source`() {
+        assertEquals("generation",balanceTopUpEntrySource(5,ImageToVideoDestination.UploadPhoto))
+        assertEquals("video",generationRechargeBusinessSource("video"))
+        assertEquals("other",generationRechargeBusinessSource("image"))
+        assertEquals(null,generationRechargeBusinessSource(null))
+        assertEquals(null,generationRechargeBusinessSource("unknown"))
+    }
 }

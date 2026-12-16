@@ -1,8 +1,13 @@
 package yumo.achat.core.analytics
 
+fun spreadsheetBusinessSource(value: Any?): String? = (value as? String)?.takeIf {
+    it in setOf("video","live","shortdrama","play","mine","other")
+}
+
 /** Normalizes a real payment fact; never performs checkout, fulfillment or FX conversion. */
 fun spreadsheetPaymentParameters(values: Map<String, Any>, subscription: Boolean): Map<String, Any> = buildMap {
     listOf("package_id", "package_name", "coin_amount", "order_id", "pay_id", "price", "currency", "source", "error_code", "error_msg", "scene_type", "room_id").forEach { key -> values[key]?.let { put(key, it) } }
+    spreadsheetBusinessSource(values["business_source"])?.let {put("business_source",it)}
     put("pay_type", if (subscription) "subscription" else "coin_package")
     val method=values["pay_method"] as? String
     (values["pay_channel"] ?: when { method=="google_play" -> "google_iap"; !method.isNullOrBlank() && method!="unknown" -> "third_party"; else -> null })?.let { put("pay_channel",it) }
@@ -49,7 +54,7 @@ fun projectSpreadsheetEvents(name: String, p: Map<String, Any>): List<Spreadshee
     fun integer(key:String):Long?=(p[key] as? Number)?.toString()?.toLongOrNull()
     val debit=yumo.achat.core.wallet.WalletDebitSnapshot.fromFields(integer("balance_before"),if(p.containsKey("charged_amount"))integer("charged_amount") else integer("cost_coin"),integer("balance_after"))
     val money=debit?.let{it.properties()+mapOf("cost_coin" to it.chargedAmount)} ?: emptyMap()
-    val source=p["business_source"] ?: when {
+    val source=spreadsheetBusinessSource(p["business_source"]) ?: when {
         p["source"].toString().contains("short") -> "shortdrama"
         p["source"].toString().contains("live") -> "live"
         p["source"].toString().contains("face_swap") || p["source"].toString().contains("video") -> "video"

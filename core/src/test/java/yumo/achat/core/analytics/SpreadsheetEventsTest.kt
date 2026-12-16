@@ -89,4 +89,26 @@ class SpreadsheetEventsTest {
         val values=tracker.events.last().values
         assertEquals("",values["error_code"]);assertEquals("",values["error_msg"])
     }
+    @Test fun creationRechargeRetainsDetailedEntryAndUsesFrozenVideoSourceForAllGlobalStates() {
+        for(result in listOf("pending","fail","cancel","success")) {
+            val tracker=RecordingTracker()
+            tracker.spreadsheetPaymentResult(false,result,mapOf("entry_source" to "generation","business_source" to "video","af_order_id" to "original-order","af_price" to 3.5,"af_currency" to "EUR","pay_method" to "google_play","coin_amount" to 120L),"original-owner","original-order")
+            val detail=tracker.events.single()
+            assertEquals("generation",detail.values["source"])
+            assertEquals("video",detail.values["business_source"])
+            val totals=projectSpreadsheetEvents(detail.name,detail.values)
+            assertEquals(setOf("app_pay","app_coin_recharge"),totals.map{it.name}.toSet())
+            assertTrue(totals.all{it.parameters["source"]=="video" && it.parameters["pay_id"]=="original-order"})
+            assertEquals(3.5,totals.single{it.name=="app_pay"}.parameters["pay_amount"])
+            assertEquals("EUR",totals.single{it.name=="app_pay"}.parameters["currency"])
+        }
+    }
+    @Test fun imageAndUnclassifiedGenerationAreNeverGuessedAsVideo() {
+        val input=mapOf<String,Any>("pay_id" to "order","pay_result" to "success","source" to "generation")
+        assertTrue(projectSpreadsheetEvents("coin_pay_result",input).all{it.parameters["source"]=="other"})
+        val image=spreadsheetPaymentParameters(input+mapOf("business_source" to "other"),false)
+        assertEquals("generation",image["source"])
+        assertTrue(projectSpreadsheetEvents("coin_pay_result",image+mapOf("pay_result" to "success")).all{it.parameters["source"]=="other"})
+        assertFalse(spreadsheetPaymentParameters(input+mapOf("business_source" to "unrecognized"),false).containsKey("business_source"))
+    }
 }

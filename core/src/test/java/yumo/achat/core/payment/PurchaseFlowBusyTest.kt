@@ -59,4 +59,23 @@ class PurchaseFlowBusyTest {
         try{d.resumeOwnedOrder{error("operation failed")};fail()}catch(_:IllegalStateException){assertFalse(d.busy.value)}
         var ran=false;d.dispatch(service={ran=true},legacy={fail()});assertTrue(ran)
     }
+    @Test fun processOwnedDispatchJobCanBeAwaitedWithoutEndingBeforeItsWork()=runBlocking {
+        val d=dispatcher();val release=CompletableDeferred<Unit>();val process=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        try {
+            val job=checkNotNull(d.dispatchJob(process,{release.await()},{fail()}))
+            var finished=false
+            val waiter=launch(start=CoroutineStart.UNDISPATCHED){job.join();finished=true}
+            assertFalse(finished);assertTrue(d.busy.value)
+            release.complete(Unit);waiter.join();assertTrue(finished);assertFalse(d.busy.value)
+        }finally{process.cancel()}
+    }
+    @Test fun cancellingUiAwaiterDoesNotCancelProcessPayment()=runBlocking {
+        val d=dispatcher();val release=CompletableDeferred<Unit>();val process=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        try {
+            val job=checkNotNull(d.dispatchJob(process,{release.await()},{fail()}))
+            val waiter=launch(start=CoroutineStart.UNDISPATCHED){job.join()}
+            waiter.cancelAndJoin();assertTrue(job.isActive);assertTrue(d.busy.value)
+            release.complete(Unit);job.join();assertFalse(d.busy.value)
+        }finally{process.cancel()}
+    }
 }

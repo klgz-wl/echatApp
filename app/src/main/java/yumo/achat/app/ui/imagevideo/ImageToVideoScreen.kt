@@ -224,6 +224,8 @@ internal fun balanceTopUpEntrySource(
     else -> "main"
 }
 
+internal fun generationRechargeBusinessSource(modality:String?):String? = when(modality) { "video" -> "video"; "image" -> "other"; else -> null }
+
 internal fun insufficientBalanceTopUpEntrySource(): String = "generation"
 
 internal fun topUpReturnTargetForManualEntry(): BottomNavigationRoute? = null
@@ -841,6 +843,9 @@ private fun ImageToVideoHomeScreen(
     }
     val topUpPaymentViewModel: TopUpPaymentViewModel = hiltViewModel()
     val topUpPaymentController = topUpPaymentViewModel.controller
+    val walletFallback = remember(startupSession.userId,startupSession.epoch) {
+        topUpPaymentController.balanceFallback(startupSession.userId,startupSession.epoch)
+    }
     val profileEditingViewModel: ProfileEditingViewModel = viewModel()
     val profileEditingController = profileEditingViewModel.controller
     var topUpState by remember {
@@ -864,6 +869,7 @@ private fun ImageToVideoHomeScreen(
     var refreshedSubscriptionOrder by rememberSaveable { mutableStateOf<String?>(null) }
     var subscriptionRefreshRevision by remember { mutableIntStateOf(0) }
     var topUpEntrySource by rememberSaveable { mutableStateOf("main") }
+    var topUpBusinessSource by rememberSaveable(startupSession.userId,startupSession.epoch) { mutableStateOf<String?>(null) }
     var selectedGenerationTemplate by remember { mutableStateOf<SelectedGenerationTemplate?>(null) }
     var showTemplateSubscription by remember { mutableStateOf(false) }
     var vipRequestSerial by remember { mutableStateOf(0L) }
@@ -967,9 +973,10 @@ private fun ImageToVideoHomeScreen(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { refreshComplete = false }
         val currencyFactsRevision=walletFactRevision()
+        val calculationQuery=walletFallback.beginQuery()
         try {
             val currency = repository.userCurrencySnapshot()
-            if (ownsSession() && shouldApplyCurrencySnapshot(currencyRevisionAtStart,diamondBalanceRefreshSerial)) {
+            if (ownsSession() && shouldApplyCurrencySnapshot(currencyRevisionAtStart,diamondBalanceRefreshSerial) && walletFallback.accept(currency.diamondBalance.toLong(),calculationQuery)) {
                 backendState = backendState.copy(diamondBalance = currency.diamondBalance, diamondBalanceKnown = true)
                 publishAnalyticsWallet(currency.diamondBalance.toLong(),currencyFactsRevision)
             }
@@ -1160,7 +1167,16 @@ private fun ImageToVideoHomeScreen(
         }
     }
 
+    fun applyCalculatedWallet(): Int? {
+        val calculated=walletFallback.available()
+        backendState=backendState.copy(diamondBalance=calculated ?: backendState.diamondBalance,diamondBalanceKnown=false)
+        if(calculated!=null)topUpState=topUpState.copy(diamondBalance=calculated)
+        return calculated
+    }
+
     fun refreshDiamondBalance() {
+        val calculationQuery=walletFallback.beginQuery()
+        backendState=backendState.copy(diamondBalanceKnown=false)
         publishAnalyticsWallet(null)
         val currencyFactsRevision=walletFactRevision()
         diamondBalanceRefreshSerial += 1
@@ -1169,6 +1185,7 @@ private fun ImageToVideoHomeScreen(
             try {
                 val currency = repository.userCurrencySnapshot()
                 if (ownsTaskSession() && shouldApplyCurrencySnapshot(requestSerial, diamondBalanceRefreshSerial)) {
+                    if(!walletFallback.accept(currency.diamondBalance.toLong(),calculationQuery)){applyCalculatedWallet();return@launch}
                     val updated = applyCurrencyBalanceSnapshot(
                         backendState = backendState,
                         topUpState = topUpState,
@@ -1181,16 +1198,18 @@ private fun ImageToVideoHomeScreen(
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                // Keep the last visible balance; the next refresh opportunity reconciles it.
+                if(ownsTaskSession() && shouldApplyCurrencySnapshot(requestSerial,diamondBalanceRefreshSerial))applyCalculatedWallet()
             }
         }
     }
 
     LaunchedEffect(dramaViewModel.walletRevision) {
-        if (dramaViewModel.walletRevision > 0) refreshDiamondBalance()
+        if (dramaViewModel.walletRevision > 0) { walletFallback.externalChange();refreshDiamondBalance() }
     }
 
     suspend fun refreshRechargeBalance(): Boolean {
+        val calculationQuery=walletFallback.beginQuery()
+        backendState=backendState.copy(diamondBalanceKnown=false)
         publishAnalyticsWallet(null)
         val currencyFactsRevision=walletFactRevision()
         diamondBalanceRefreshSerial += 1
@@ -1199,8 +1218,10 @@ private fun ImageToVideoHomeScreen(
             maxAttempts = 4,
             waitBeforeRetry = { delay(it) },
             loadBalance = { repository.userCurrencySnapshot().diamondBalance },
-        ) ?: return false
+        )
         if (!ownsTaskSession() || !shouldApplyCurrencySnapshot(requestSerial, diamondBalanceRefreshSerial)) return false
+        if(diamondBalance==null)return applyCalculatedWallet()!=null
+        if(!walletFallback.accept(diamondBalance.toLong(),calculationQuery))return applyCalculatedWallet()!=null
         val updated = applyCurrencyBalanceSnapshot(
             backendState = backendState,
             topUpState = topUpState,
@@ -1210,6 +1231,28 @@ private fun ImageToVideoHomeScreen(
         topUpState = updated.topUpState
         publishAnalyticsWallet(diamondBalance.toLong(),currencyFactsRevision)
         return true
+    }
+
+    suspend fun loadGenerationWallet(): Int? {
+        if(!ownsTaskSession())throw CancellationException("Wallet owner changed")
+        val calculationQuery=walletFallback.beginQuery()
+        val currencyFactsRevision=walletFactRevision()
+        val requestSerial=++diamondBalanceRefreshSerial
+        backendState=backendState.copy(diamondBalanceKnown=false)
+        publishAnalyticsWallet(null)
+        try {
+            val currency=repository.userCurrencySnapshot()
+            if(!ownsTaskSession())throw CancellationException("Wallet owner changed")
+            if(shouldApplyCurrencySnapshot(requestSerial,diamondBalanceRefreshSerial) && walletFallback.accept(currency.diamondBalance.toLong(),calculationQuery)) {
+                val updated=applyCurrencyBalanceSnapshot(backendState,topUpState,currency.diamondBalance)
+                backendState=updated.backendState;topUpState=updated.topUpState
+                publishAnalyticsWallet(currency.diamondBalance.toLong(),currencyFactsRevision)
+                return currency.diamondBalance
+            }
+        } catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){ /* The independent confirmed-fact cache is the only fallback. */ }
+        if(!ownsTaskSession())throw CancellationException("Wallet owner changed")
+        return applyCalculatedWallet()
     }
 
     fun handleGenerationTaskCreated(task: VisualGenerationTask, trackedTask: TrackedGenerationTask) {
@@ -1249,12 +1292,7 @@ private fun ImageToVideoHomeScreen(
         if (shouldApplyGenerationCharge(task.taskId, chargedGenerationTaskIds)) {
             chargedGenerationTaskIds = chargedGenerationTaskIds + task.taskId
             diamondBalanceRefreshSerial += 1
-            backendState = backendState.copy(
-                diamondBalance = balanceAfterGenerationTaskCreated(
-                    currentBalance = backendState.diamondBalance,
-                    diamondCost = task.diamondCost,
-                ),
-            )
+            applyCalculatedWallet()
         }
         refreshDiamondBalance()
     }
@@ -1367,6 +1405,7 @@ private fun ImageToVideoHomeScreen(
         if (persona.id.isBlank() || liveViewModel.room != null) return
         liveEntrySource = source
 
+        walletFallback.externalChange()
         liveViewModel.open(persona, source = source)
     }
 
@@ -1390,7 +1429,7 @@ private fun ImageToVideoHomeScreen(
         }
         if(navigationIndex !in setOf(2,3) && previousNavigation in setOf(2,3)) profileEntrySource = null
         setPendingTopUpReturnRoute(topUpReturnTargetForManualEntry())
-        if (navigationIndex == 2) topUpEntrySource = "main"
+        if (navigationIndex == 2) { topUpEntrySource = "main";topUpBusinessSource=null }
 
         if (shouldRefreshTopUp(selectedNavigation, navigationIndex)) {
             topUpRefreshSerial += 1
@@ -1416,6 +1455,7 @@ private fun ImageToVideoHomeScreen(
         val route = routeFromBalanceBadgeClick()
         setPendingTopUpReturnRoute(balancePurchaseReturnTarget(selectedNavigation,destination))
         topUpEntrySource = if(selectedNavigation == 3) "profile_coin" else balanceTopUpEntrySource(selectedNavigation, destination)
+        topUpBusinessSource = if(destination==ImageToVideoDestination.UploadPhoto)generationRechargeBusinessSource(selectedGenerationTemplate?.modality) else null
         if (shouldRefreshTopUp(selectedNavigation, route.selectedNavigation)) {
             topUpRefreshSerial += 1
         } else {
@@ -1496,6 +1536,7 @@ private fun ImageToVideoHomeScreen(
     fun navigateToTopUpForInsufficientBalance() {
         lastLiveSource = liveSource()
         topUpEntrySource = if(destination == ImageToVideoDestination.UploadPhoto) "face_swap_coin_insufficient" else insufficientBalanceTopUpEntrySource()
+        topUpBusinessSource = if(destination==ImageToVideoDestination.UploadPhoto)generationRechargeBusinessSource(selectedGenerationTemplate?.modality) else null
         setPendingTopUpReturnRoute(
             topUpReturnTargetForInsufficientBalance(
                 selectedNavigation = selectedNavigation,
@@ -1667,6 +1708,7 @@ private fun ImageToVideoHomeScreen(
     LaunchedEffect(context, startupReloadSerial, homeGateRevision) {
         withFrameNanos { }
         val currencyFactsRevision=walletFactRevision()
+        val calculationQuery=walletFallback.beginQuery()
         val currencyRevisionAtStart=diamondBalanceRefreshSerial
         val profileRevisionAtStart = profileRevision
         val videoRequestSerialAtStart = videoTemplateRequestSerial
@@ -1697,15 +1739,17 @@ private fun ImageToVideoHomeScreen(
             if(!ownsTaskSession())return@LaunchedEffect
             val applyStartupVideo = videoRequestSerialAtStart == videoTemplateRequestSerial
             val applyStartupImage = imageRequestSerialAtStart == imageTemplateRequestSerial
-            if(shouldApplyCurrencySnapshot(currencyRevisionAtStart,diamondBalanceRefreshSerial)) publishAnalyticsWallet(homeData.currency?.diamondBalance?.toLong(),currencyFactsRevision)
+            val applyWallet=shouldApplyCurrencySnapshot(currencyRevisionAtStart,diamondBalanceRefreshSerial)
+            val walletAccepted=applyWallet && homeData.currency?.let {walletFallback.accept(it.diamondBalance.toLong(),calculationQuery)}==true
+            if(applyWallet)publishAnalyticsWallet(homeData.currency?.diamondBalance?.toLong().takeIf {walletAccepted},currencyFactsRevision)
             backendState = backendState.withLoadedProfile(
                 profile = homeData.profile,
                 fallbackId = homeData.session.userId,
                 preserveCurrent = profileRevision != profileRevisionAtStart,
             ).copy(
                 isLoading = false,
-                diamondBalance = if(shouldApplyCurrencySnapshot(currencyRevisionAtStart,diamondBalanceRefreshSerial)) homeData.currency?.diamondBalance ?: backendState.diamondBalance else backendState.diamondBalance,
-                diamondBalanceKnown = (shouldApplyCurrencySnapshot(currencyRevisionAtStart,diamondBalanceRefreshSerial) && homeData.currency != null) || backendState.diamondBalanceKnown,
+                diamondBalance = if(applyWallet) (if(walletAccepted)homeData.currency?.diamondBalance else walletFallback.available()) ?: backendState.diamondBalance else backendState.diamondBalance,
+                diamondBalanceKnown = if(applyWallet)walletAccepted else backendState.diamondBalanceKnown,
                 videoTemplates = if (applyStartupVideo) homeData.videoTemplates else backendState.videoTemplates,
                 imageTemplates = if (applyStartupImage) homeData.imageTemplates else backendState.imageTemplates,
                 videoTemplatePage = if (applyStartupVideo) homeData.videoTemplatePage else backendState.videoTemplatePage,
@@ -2179,7 +2223,7 @@ private fun ImageToVideoHomeScreen(
                         isReconciling = topUpPaymentController.reconciliationCount > 0,
                         onProductSelect = ::selectCoinPackage,
                         onPreparePayment = {
-                            (localContext as? Activity)?.let { topUpPaymentController.prepare(it, topUpEntrySource, orderTriggerContext(topUpEntrySource, details = generationCommerceContext())) }
+                            (localContext as? Activity)?.let { topUpPaymentController.prepare(it, topUpEntrySource, orderTriggerContext(topUpEntrySource, details = generationCommerceContext()), topUpBusinessSource) }
                         },
                         onTopUpRetry = { topUpRefreshSerial += 1 },
                         onBalanceClick = ::navigateFromBalanceBadge,
@@ -2221,6 +2265,9 @@ private fun ImageToVideoHomeScreen(
                     onNavigationSelect = ::navigateFromBottomNavigation,
                     onInsufficientBalanceTopUp = ::navigateToTopUpForInsufficientBalance,
                     diamondBalance = backendState.diamondBalance,
+                    balanceSnapshot = walletFallback::available,
+                    loadGenerationBalance = ::loadGenerationWallet,
+                    walletFallback = walletFallback,
                     analyticsVipStatus = backendState.isVip,
                     selectedTemplate = selectedGenerationTemplate,
                     previewActive = !showTemplateSubscription,
@@ -5271,6 +5318,9 @@ private fun UploadPhotoScreen(
     onNavigationSelect: (Int) -> Unit,
     onInsufficientBalanceTopUp: () -> Unit,
     diamondBalance: Int,
+    balanceSnapshot: () -> Int?,
+    loadGenerationBalance: suspend () -> Int?,
+    walletFallback: WalletBalanceFallback,
     analyticsVipStatus: Boolean? = null,
     selectedTemplate: SelectedGenerationTemplate?,
     previewActive: Boolean = true,
@@ -5473,7 +5523,7 @@ private fun UploadPhotoScreen(
             onChoosePhoto = ::launchPhotoPicker,
             onContinue = {
                 if (uploadInProgress) return@UploadActions
-                selectedTemplate?.let { generationAnalytics.clickGenerate(it.analyticsContext(), java.util.UUID.randomUUID().toString(), diamondBalance, analyticsVipStatus) }
+                selectedTemplate?.let { generationAnalytics.clickGenerate(it.analyticsContext(), java.util.UUID.randomUUID().toString(), balanceSnapshot(), analyticsVipStatus) }
                 val resourceId = uploadedResourceId
                 if (resourceId == null) {
                     showUploadMessage(chooseFirstMessage, TransientMessageTone.Error)
@@ -5493,7 +5543,7 @@ private fun UploadPhotoScreen(
                     resourceId = resourceId,
                     catalogContext = template.catalogContext,
                 )
-                generationSubmissionKey = submissionKey
+                val freshRequest=generationSubmissionKey?.idempotencyKey!=submissionKey.idempotencyKey
                 scope.launch {
                     try {
                         when (yumo.achat.core.backend.checkTemplateContinueAccess(template.vip, checkVipMembership)) {
@@ -5511,13 +5561,17 @@ private fun UploadPhotoScreen(
                             yumo.achat.core.backend.TemplateVipAccess.Allowed -> Unit
                         }
                         if(template.vip) generationAnalytics.event(template.analyticsContext(), "face_swap_check_vip_result", mapOf("check_result" to "pass"))
-                        generationAnalytics.event(template.analyticsContext(), "face_swap_check_coin_result", mapOf("coin_balance_status" to if(diamondBalance >= template.quotedDiamondCost) "sufficient" else "insufficient", "need_coin" to template.quotedDiamondCost, "user_coin" to diamondBalance))
-                        if(diamondBalance < template.quotedDiamondCost) {
+                        val usableBalance=loadGenerationBalance()
+                        generationAnalytics.checkCoins(template.analyticsContext(),usableBalance,template.quotedDiamondCost)
+                        if(usableBalance!=null && usableBalance < template.quotedDiamondCost) {
                             generationAnalytics.event(template.analyticsContext(), "face_swap_redirect_coin_shop", mapOf("source" to "face_swap_coin_insufficient"))
                             onInsufficientBalanceTopUp()
                             return@launch
                         }
                         val submittedAtMillis = System.currentTimeMillis()
+                        val calculationKey="gen:${submissionKey.idempotencyKey}"
+                        generationSubmissionKey = submissionKey
+                        walletFallback.begin(calculationKey,freshRequest)
                         val task = try {
                             repository.createVisualGenerationTask(
                                 modality = template.modality,
@@ -5528,13 +5582,17 @@ private fun UploadPhotoScreen(
                                 catalogContext = template.catalogContext,
                             )
                         } catch (cancelled: CancellationException) {
+                            walletFallback.failed(calculationKey,false)
                             throw cancelled
                         } catch (error: Exception) {
+                            val definite=yumo.achat.app.analytics.generationCreationFailure(error)!=null || yumo.achat.core.backend.isTemplateVipRejection(error) || (error as? yumo.achat.core.backend.AchatBackendHttpException)?.statusCode in setOf(401,402)
+                            walletFallback.failed(calculationKey,definite)
                             generationAnalytics.vipRejected(template.analyticsContext(), error, analyticsUserId)
                             generationAnalytics.creationRejected(template.analyticsContext(), submissionKey.idempotencyKey, error, analyticsUserId)
                             throw error
                         }
 
+                        walletFallback.debit(calculationKey,"task:${task.taskId}",task.debitSnapshot,task.confirmedChargedAmount)
                         generationAnalytics.submit(template.analyticsContext(), submissionKey.idempotencyKey, task, analyticsUserId)
                         currentTask = task
                         onTaskCreated(

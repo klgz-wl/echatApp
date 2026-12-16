@@ -25,6 +25,10 @@ internal class GenerationAnalytics(private val events: EventTracker, private val
             vip?.let { put("vip_status", if (it) "yes" else "no") }
         })
     }
+    fun checkCoins(context: GenerationAnalyticsContext, balance: Int?, need: Int) {
+        if(balance==null)return
+        event(context,"face_swap_check_coin_result",mapOf("coin_balance_status" to if(balance>=need)"sufficient" else "insufficient", "need_coin" to need, "user_coin" to balance))
+    }
     fun submit(context: GenerationAnalyticsContext, requestId: String, task: VisualGenerationTask, ownerUserId: String? = userId()) {
         if (context.modality != "video") return
         // Accepted task creation owns this observation; telemetry cannot orphan the real task.

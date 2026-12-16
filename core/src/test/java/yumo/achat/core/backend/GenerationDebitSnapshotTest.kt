@@ -23,4 +23,11 @@ class GenerationDebitSnapshotTest {
             assertNull(task.debitSnapshot)
         }
     }
+    @Test fun `explicit charge alone is available for estimation but not quote or contradictory triples`() {
+        val charged=AchatBackendParsers.parseVisualGenerationCreation(response(",\"charged_amount\":7"))
+        assertNull(charged.debitSnapshot);assertEquals(7L,charged.confirmedChargedAmount);assertEquals(99,charged.diamondCost)
+        for(extra in listOf("",",\"charged_amount\":-1",",\"charged_amount\":7.5",",\"charged_amount\":\"7\"",",\"balance_before\":7,\"charged_amount\":7",",\"balance_before\":7,\"charged_amount\":7,\"balance_after\":1")) {
+            assertNull(AchatBackendParsers.parseVisualGenerationCreation(response(extra)).confirmedChargedAmount)
+        }
+    }
 }

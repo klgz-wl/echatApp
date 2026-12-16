@@ -30,18 +30,18 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
     private val mutable = MutableStateFlow(CoinPurchaseState())
     val state = mutable.asStateFlow()
     suspend fun buy(activity: Activity, orderId: String, sku: String, expectedEpoch: String,
-        source: String = config.defaultTrigger, packageId: String = sku,
+        source: String = config.defaultTrigger, packageId: String = sku, businessSource: String? = null,
         obfuscatedAccountId: String? = null, obfuscatedProfileId: String? = null,
         onStoreQuote: suspend (Double?, String?) -> Unit = { _, _ -> },
         isPresentationValid: () -> Boolean = { true }) =
-        execute(activity, sku, expectedEpoch, source, packageId, "SERVICE", obfuscatedAccountId, obfuscatedProfileId, onStoreQuote, isPresentationValid) {
+        execute(activity, sku, expectedEpoch, source, packageId, "SERVICE", obfuscatedAccountId, obfuscatedProfileId, onStoreQuote, isPresentationValid, businessSource) {
             PurchaseStepResult.Success(orderId)
         }
 
     /** 旧流程在连接、查询 Play 成功后才建单；新流程只能传入已初始化的订单。 */
     suspend fun buyLegacy(activity: Activity, product: CoinProduct, expectedEpoch: String, source: String = config.defaultTrigger,
-        isPresentationValid: () -> Boolean = { true },
-        createOrder: suspend (Session) -> String) = execute(activity, product.playProductId.orEmpty(), expectedEpoch, source, product.id, "LEGACY", isPresentationValid = isPresentationValid) { session ->
+        isPresentationValid: () -> Boolean = { true }, businessSource: String? = null,
+        createOrder: suspend (Session) -> String) = execute(activity, product.playProductId.orEmpty(), expectedEpoch, source, product.id, "LEGACY", isPresentationValid = isPresentationValid, businessSource = businessSource) { session ->
         try { PurchaseStepResult.Success(createOrder(session)) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { PurchaseStepResult.Failure() }
@@ -67,7 +67,7 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
     private suspend fun execute(activity: Activity, sku: String, expectedEpoch: String, source: String, packageId: String, flow: String,
         obfuscatedAccountId: String? = null, obfuscatedProfileId: String? = null,
         onStoreQuote: suspend (Double?, String?) -> Unit = { _, _ -> },
-        isPresentationValid: () -> Boolean = { true },
+        isPresentationValid: () -> Boolean = { true }, businessSource: String? = null,
         createOrder: suspend (Session) -> PurchaseStepResult<String>) {
         val session = sessions.current ?: return
         if (!isPresentationValid() || session.epoch != expectedEpoch) return
@@ -83,7 +83,8 @@ class CoinPurchaseController @Inject constructor(private val billing: BillingRep
         var activeStage=ConsumablePurchaseStage.BILLING_INITIALIZATION
         fun paymentValues(status: String, stage: String, reason: String? = null): Map<String, Any> =
             paymentProperties(status, "google_play", flow, source, packageId, reportedOrder,
-                stage, reason, price, currency) + mapOf("af_content_id" to sku)
+                stage, reason, price, currency) + mapOf("af_content_id" to sku) +
+                (spreadsheetBusinessSource(businessSource)?.let {mapOf("business_source" to it)} ?: emptyMap())
         try { kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
             try {
                 val result = orchestrator.purchase(

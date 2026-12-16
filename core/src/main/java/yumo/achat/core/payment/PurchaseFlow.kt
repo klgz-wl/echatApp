@@ -59,13 +59,13 @@ class PurchaseFlowDispatcher @Inject constructor(private val config: PurchaseFlo
     }
 
     /** Reserve before launching: a second click cannot enter the scheduling gap. */
-    fun dispatch(scope:CoroutineScope,service:suspend ()->Unit,legacy:suspend ()->Unit):Boolean {
-        val admission=admit(true)?:return false
+    fun dispatch(scope:CoroutineScope,service:suspend ()->Unit,legacy:suspend ()->Unit):Boolean = dispatchJob(scope,service,legacy)!=null
+    fun dispatchJob(scope:CoroutineScope,service:suspend ()->Unit,legacy:suspend ()->Unit):Job? {
+        val admission=admit(true)?:return null
         try {
             val job:Job=scope.launch { execute(admission) { if(config.flow==PurchaseFlow.SERVICE)service()else legacy() } }
-            // A cancelled scope may never enter the body, so completion also closes the idempotent lease.
             job.invokeOnCompletion { admission.close() }
+            return job
         } catch (failure:Throwable) { admission.close();throw failure }
-        return true
     }
 }

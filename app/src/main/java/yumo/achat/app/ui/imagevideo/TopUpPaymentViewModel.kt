@@ -131,6 +131,19 @@ internal class CoreTopUpPaymentController(
     private val purchases: CoinPurchaseController,
     private val scope: kotlinx.coroutines.CoroutineScope,
 ) {
+    private var balanceFallback: WalletBalanceFallback? = null
+    private var preparationWalletKey: String? = null
+    private var preparationWalletNanos=0L
+    fun balanceFallback(owner:String,epoch:String):WalletBalanceFallback {
+        val current=balanceFallback
+        if(current?.owner==owner && current.epoch==epoch)return current
+        current?.close()
+        return WalletBalanceFallback(owner,epoch).also {balanceFallback=it}
+    }
+    private fun bindWalletRecord(record:PaymentRecord?) {
+        val temporary=preparationWalletKey?:return
+        if(balanceFallback?.bindPaymentPreparation(temporary,preparationBaselineKey,preparationWalletNanos,record)==true)preparationWalletKey=null
+    }
     var selectedProductId by mutableStateOf<String?>(null)
         private set
     var state by mutableStateOf<TopUpPurchaseState>(TopUpPurchaseState.Idle)
@@ -217,6 +230,12 @@ internal class CoreTopUpPaymentController(
                     .takeIf { sessions.current != null && it.epoch == sessions.current?.epoch } ?: CoinPurchaseState()
                 if (requestsThirdPartyLaunch(coreState, next)) thirdPartyLaunchSerial += 1
                 val nextKey = next.record?.key
+                bindWalletRecord(next.record)
+                if(next.record?.selectionReleased==true){balanceFallback?.failed("pay:${next.record!!.key}",false)}
+                if(next.record?.stage==PaymentStage.FAILED){balanceFallback?.failed("pay:${next.record!!.key}",true)}
+                if(next.record?.stage in setOf(PaymentStage.ACCESS_DENIED,PaymentStage.TIMED_OUT,PaymentStage.CLOSED)){
+                    balanceFallback?.failed("pay:${next.record!!.key}",false)
+                }
                 preparingPresentation?.let { lease ->
                     if (nextKey != null && nextKey != preparationBaselineKey && !orderPresentations.containsKey(nextKey)) {
                         orderPresentations[nextKey] = lease
@@ -239,6 +258,7 @@ internal class CoreTopUpPaymentController(
                 updateOperationBusy()
                 val successKey = next.record?.takeIf { it.stage == PaymentStage.SUCCESS }?.key
                 if (successKey != null && successKey != lastSuccessKey) {
+                    balanceFallback?.takeIf {it.owner==next.record?.userId}?.credit("pay:$successKey",next.record?.fulfilledCoinAmount)
                     successOrderKey = successKey
                     successCoinAmount = next.record?.fulfilledCoinAmount
                     successSheetId = orderPresentations[successKey]?.takeIf { it.allowed() }?.sheetId
@@ -341,7 +361,7 @@ internal class CoreTopUpPaymentController(
         }
     }
 
-    fun prepare(activity: Activity, entrySource: String = "main", triggerContext: Map<String, String>? = null) {
+    fun prepare(activity: Activity, entrySource: String = "main", triggerContext: Map<String, String>? = null, businessSource: String? = null) {
         updateOperationBusy()
         if (operationBusy || localAdmission) return
         val orderContext = triggerContext?.toMap()
@@ -387,8 +407,16 @@ internal class CoreTopUpPaymentController(
                 if (lease?.allowed()!=true) return@launch
                 preparingPresentation = lease
                 preparationBaselineKey = owned.record?.key
-                router.buy(activity, selectedProduct.toCoinProductForPurchase(userInfo), entrySource, orderContext) { lease?.allowed() ?: true }
+                preparationWalletNanos=System.nanoTime()
+                preparationWalletKey="purchase:${java.util.UUID.randomUUID()}"
+                balanceFallback?.takeIf {it.owner==current.userId}?.begin(preparationWalletKey!!)
+                router.buyAwait(activity, selectedProduct.toCoinProductForPurchase(userInfo), entrySource, orderContext, businessSource) { lease?.allowed() ?: true }
+                val finalRecord=ownedTopUpPaymentState(payments.state.value,sessions.current).record
+                bindWalletRecord(finalRecord)
+                if(finalRecord?.stage==PaymentStage.SUCCESS)balanceFallback?.takeIf {it.owner==finalRecord.userId}?.credit("pay:${finalRecord.key}",finalRecord.fulfilledCoinAmount)
             } finally {
+                preparationWalletKey?.let {balanceFallback?.failed(it,false)}
+                preparationWalletKey=null
                 localAdmission = false
                 updateOperationBusy()
             }
@@ -468,6 +496,7 @@ internal class CoreTopUpPaymentController(
             RechargeNoticeAction.Ignore -> Unit
             RechargeNoticeAction.RefreshBalance -> rechargeRefreshSerial += 1
             RechargeNoticeAction.LegacySuccess -> {
+                balanceFallback?.externalChange()
                 purchases.backendFulfilled(sessions.current?.epoch)
                 checkoutState = TopUpCheckoutState.Succeeded(orderId.orEmpty())
                 successSerial += 1

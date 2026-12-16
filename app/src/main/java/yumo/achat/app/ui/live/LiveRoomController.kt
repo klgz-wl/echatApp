@@ -68,7 +68,11 @@ internal class LiveRoomController(
  private var rechargeContext:LiveRechargeContext?=null
  private var openedRechargeContext:LiveRechargeContext?=null
  private val rechargeReturns=mutableSetOf<String>()
+ private var cachedWalletBalance:Long?=null
+ // Temporary product policy: latest known room cache, never a computed original ending balance.
+ fun cacheWalletBalance(value:Long?){if(live&&value!=null&&value>=0)cachedWalletBalance=value}
  private fun observeBalance(scene:String,need:Long,wallet:Long?) {
+  cacheWalletBalance(wallet)
   val context=LiveRechargeContext(scene,need,wallet?.takeIf{it>=0})
   rechargeContext=context
   context.check()?.let{roomEvent("live_balance_check",it)}
@@ -89,7 +93,10 @@ internal class LiveRoomController(
  private val giftEventMetadata=mutableMapOf<String,JSONObject>()
  private fun runout(session:String,reason:String){
   if(session!=state.sessionId||!liveBalanceRunout(reason)||!runoutEvents.add(session))return
-  roomEvent("live_private_room_balance_runout",mapOf("stay_duration" to (elapsedMillis()-activeSince).coerceAtLeast(0)),"private_runout:$session")
+  roomEvent("live_private_room_balance_runout",buildMap<String,Any>{
+   put("stay_duration",(elapsedMillis()-activeSince).coerceAtLeast(0))
+   cachedWalletBalance?.let{put("last_balance",it)}
+  },"private_runout:$session")
  }
  internal fun giftVideo(event:String,selected:JSONObject):String? {
   val accepted=acceptedGiftEvents[event]?:return null

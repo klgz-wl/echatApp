@@ -97,8 +97,8 @@ class LiveRoomAnalyticsTest {
    assertEquals(0L,entered["balance_after"])
   }finally{scope.cancel()}
  }
- private suspend fun enterPrivate(room:LiveRoomController) {
-  room.enter();room.openQuote(100);room.confirmPrivate()
+ private suspend fun enterPrivate(room:LiveRoomController,wallet:Long?=100) {
+  room.enter();room.openQuote(wallet);room.confirmPrivate(wallet)
   withTimeout(4000){while(!room.state.privateActive||room.state.media==null)delay(10)}
   room.mediaStarted(room.state.media!!.version)
  }
@@ -121,7 +121,7 @@ class LiveRoomAnalyticsTest {
    assertTrue(events.values.none{it.first=="live_private_room_balance_runout"});assertTrue(room.state.privateActive)
    api.snapshotEvents.put(ended(2,"session"));room.retry()
    val runout=events.values.single{it.first=="live_private_room_balance_runout"}.second
-   assertEquals("session",runout["live_session_id"]);assertFalse(runout.containsKey("last_balance"))
+   assertEquals("session",runout["live_session_id"]);assertEquals(100L,runout["last_balance"])
   }finally{scope.cancel()}
  }
  @Test fun waitingAndUnknownOriginalIntentNeverEmitCharge()=runBlocking {
@@ -223,5 +223,24 @@ class LiveRoomAnalyticsTest {
   val api=Api().apply{giftFailure=IllegalStateException("secret")}
   try{recoverPendingLiveGifts(api,store,LiveAnalytics(events,{"user"}));fail()}catch(_:IllegalStateException){}
   assertTrue(store.keys().contains("room:persona:client:gift"));assertTrue(events.values.isEmpty())
+ }
+ @Test fun runoutUsesLatestKnownRoomCachePreservesZeroAndOmitsUnknown()=runBlocking {
+  for(balance in listOf<Long?>(7L,0L,null)) {
+   val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+   try {
+    val api=Api();val events=Events()
+    val room=LiveRoomController(api,scope,MemoryLiveOperationStore(),"persona","Name",null,elapsedMillis={100},analytics=LiveAnalytics(events,{"user"}))
+    enterPrivate(room,null)
+    room.cacheWalletBalance(balance);room.cacheWalletBalance(null);room.cacheWalletBalance(-1)
+    fun ended(seq:Int,session:String)=JSONObject().put("seq",seq).put("event_id","cached-end-$seq").put("room_id","room").put("payload_version",1).put("kind","private_ended").put("payload",JSONObject().put("session_id",session).put("reason","balance_insufficient"))
+    api.snapshotEvents=JSONArray().put(ended(1,"foreign"));room.retry()
+    assertTrue(events.values.none{it.first=="live_private_room_balance_runout"})
+    api.snapshotEvents.put(ended(2,"session"));room.retry();room.retry()
+    val reports=events.values.filter{it.first=="live_private_room_balance_runout"}
+    assertEquals(1,reports.size)
+    if(balance==null)assertFalse(reports.single().second.containsKey("last_balance"))else assertEquals(balance,reports.single().second["last_balance"])
+    room.close()
+   }finally{scope.cancel()}
+  }
  }
 }

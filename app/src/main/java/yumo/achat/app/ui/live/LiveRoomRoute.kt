@@ -17,6 +17,7 @@ import yumo.achat.app.ui.report.*
 @Composable
 internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRecharge:()->Unit,rechargeVisible:Boolean,rating:String?=null,ratingCount:Long?=null,availableBalance:Long?=null,source:String="live") {
     val state=controller.state
+    SideEffect { controller.cacheWalletBalance(availableBalance) }
     val analytics=LocalLiveAnalytics.current
     fun context()=controller.analyticsProperties()+mapOf<String,Any>("page_name" to "live_room","page_variant" to "live_room","source" to source)
     fun reportEvent(name:String,properties:Map<String,Any> = emptyMap())=analytics.event(name,context()+properties)

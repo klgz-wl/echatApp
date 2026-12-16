@@ -949,4 +949,27 @@ class PaymentEngineTest {
             }
         }
     }
+    @Test fun `new order freshness proof is local stable on replay and rejects historical records`() = runBlocking {
+        val f=Fixture();f.login();val engine=f.engine();val before=System.nanoTime();engine.buy("coins","profile_coin")
+        val original=f.store.records.single();assertTrue(PaymentProcessEvidence.fresh(original,before))
+        assertFalse(PaymentProcessEvidence.fresh(original,System.nanoTime()))
+        assertFalse(PaymentProcessEvidence.fresh(original.copy(creationProcessId="previous-process"),before))
+        assertFalse(PaymentProcessEvidence.fresh(original.copy(recoveryRequired=true),before))
+        assertFalse(PaymentProcessEvidence.fresh(original.copy(creationProcessId=null,creationNanos=null),before))
+        engine.buy("coins","profile_coin");assertEquals(original.creationNanos,f.store.records.single().creationNanos)
+    }
+    @Test fun `business source freezes on original order across current page retry and restart`() = runBlocking {
+        val f=Fixture();f.login();var engine=f.engine()
+        engine.buy("coins","generation",businessSource="video")
+        val original=f.store.records.single();assertEquals("video",original.businessSource)
+        engine.buy("coins","profile_coin",businessSource="mine")
+        assertEquals(original.key,f.store.records.single().key);assertEquals("video",f.store.records.single().businessSource)
+        engine=f.engine();engine.restore();f.api.status="paid";f.api.fulfillment="fulfilled";engine.poll(original.key)
+        val detail=f.tracker.events.single{it.name=="coin_pay_result" && it.values["pay_result"]=="success"}
+        assertEquals("restored",detail.values["source"]);assertEquals("video",detail.values["business_source"])
+        val totals=yumo.achat.core.analytics.projectSpreadsheetEvents(detail.name,detail.values)
+        assertTrue(totals.all{it.parameters["source"]=="video"})
+        engine.poll(original.key)
+        assertEquals(1,f.tracker.events.count{it.name=="coin_pay_result" && it.values["pay_result"]=="success"})
+    }
 }
