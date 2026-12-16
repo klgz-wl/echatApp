@@ -78,3 +78,11 @@ internal fun analyticsSourceTab(navigation: Int, previousSource: String): String
     1 -> "image"
     else -> previousSource.takeIf { it in setOf("home", "video", "live", "image", "short") } ?: "home"
 }
+
+internal fun profileButtonProperties(button: String, origin: String?, knownBalance: Long? = null): Map<String, Any> = buildMap {
+    put("source", button)
+    put("page_name", "profile")
+    put("page_variant", "normal")
+    origin?.let { put("origin_source", it) }
+    knownBalance?.let { put("current_coin", it) }
+}

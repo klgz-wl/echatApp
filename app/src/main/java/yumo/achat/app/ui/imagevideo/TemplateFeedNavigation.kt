@@ -69,3 +69,13 @@ internal fun nearestTemplatePagerPage(
 
 internal fun templatePagerPrecomposedPageCount(totalItems: Int): Int =
     if (totalItems > 1) 1 else 0
+
+/** Indices are one-based; direction follows the physical pager before cyclic mapping. */
+internal fun templateSlideProperties(fromPage: Int, toPage: Int, totalItems: Int): Map<String, Any>? {
+    if (totalItems <= 1 || templateFeedIndexForPagerPage(fromPage, totalItems) == templateFeedIndexForPagerPage(toPage, totalItems)) return null
+    return mapOf(
+        "from_card_index" to templateFeedIndexForPagerPage(fromPage, totalItems),
+        "to_card_index" to templateFeedIndexForPagerPage(toPage, totalItems),
+        "slide_direction" to if (toPage > fromPage) "up" else "down",
+    )
+}

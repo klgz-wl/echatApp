@@ -21,6 +21,9 @@ internal class LoginTelemetry(context:Context) {
                 event("app_register",receipt.method,mapOf("register_method" to receipt.method,"register_result" to "success","source" to receipt.source,"event_time" to receipt.eventTime),receipt.userId,key)
             }
         }
+        accountSubmitParameters(session, interactive)?.let { fields ->
+            event("login_account_submit", "account_pwd", fields, session.userId, "auth_submit:${session.epoch}")
+        }
         if(interactive) {
             event(if(session.isAnonymous)"login_anonymous_success" else "login_account_verify",method,if(session.isAnonymous)emptyMap() else mapOf("login_result" to "success"),session.userId,"auth_verify:${session.epoch}")
             event("app_login",method,mapOf("login_method" to method,"login_result" to "success","source" to "login"),session.userId,"auth_login:${session.epoch}")
@@ -40,3 +43,10 @@ internal class LoginTelemetry(context:Context) {
 /** Restores retry only the original persisted receipt, fenced to the authenticated owner. */
 internal fun registrationFact(session: AuthSession, receipt: RegistrationReceipt?): String? =
     receipt?.takeIf { it.userId == session.userId }?.onceKey
+
+/** Only a fresh explicit account response can classify this submission. */
+internal fun accountSubmitParameters(session: AuthSession, interactive: Boolean): Map<String, Any>? {
+    if (!interactive || session.isAnonymous) return null
+    val isNew = session.isNewUser ?: return null
+    return mapOf("account_input_type" to if (isNew) "new_user" else "exist_user", "submit_result" to "ready")
+}

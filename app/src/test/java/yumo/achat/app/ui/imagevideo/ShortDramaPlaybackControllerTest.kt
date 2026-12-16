@@ -18,6 +18,9 @@ class ShortDramaPlaybackControllerTest {
         var plays = 0; var refreshes = 0
         var nextReason = "allowed"
         var refreshFailure: String? = null
+        var refreshFailureStatus = 0
+        var playFailureCode: String? = null
+        var playFailureStatus = 0
         var expiry = "2030-01-01T00:00:00Z"
         var mediaExpiry: String? = null
         var detailHeld: CompletableDeferred<Unit>? = null
@@ -33,8 +36,8 @@ class ShortDramaPlaybackControllerTest {
         var held: CompletableDeferred<Unit>? = null
         override suspend fun shortDramaDetail(dramaId: String): ShortDramaDetail { detailHeld?.await(); return ShortDramaDetail(dramaId,"Drama","", emptyList(),listOf(ShortDramaEpisode("a",3,"A",amount,vipA,unlocked,reason),ShortDramaEpisode("b",4,"B",if(nextReason=="allowed")0 else 5,nextReason=="VIP_REQUIRED",nextReason=="allowed",nextReason)),2) }
         private fun grant(id: String) = DramaPlaybackGrant(id,id,"media/$id",expiry,offeredSubtitles)
-        override suspend fun playDramaEpisode(dramaId: String, episodeId: String): DramaPlaybackGrant { plays++; if (playFailure) throw HomeFeedServiceException("HOME_NETWORK_ERROR"); if (episodeId == "a") held?.await(); return grant(episodeId) }
-        override suspend fun refreshDramaGrant(grant: String): DramaPlaybackGrant { refreshes++; refreshFailure?.let { throw HomeFeedServiceException(it) }; return grant(grant) }
+        override suspend fun playDramaEpisode(dramaId: String, episodeId: String): DramaPlaybackGrant { plays++; playFailureCode?.let { throw HomeFeedServiceException(it,playFailureStatus) }; if (playFailure) throw HomeFeedServiceException("HOME_NETWORK_ERROR"); if (episodeId == "a") held?.await(); return grant(episodeId) }
+        override suspend fun refreshDramaGrant(grant: String): DramaPlaybackGrant { refreshes++; refreshFailure?.let { throw HomeFeedServiceException(it,refreshFailureStatus) }; return grant(grant) }
         override suspend fun resolveDramaMedia(resolverUrl: String):ResolvedDramaPreview {mediaResolverHeld?.await();return ResolvedDramaPreview(resolverUrl,mediaExpiry ?: expiry)}
         override suspend fun resolveDramaSubtitle(resolverUrl: String): ResolvedDramaPreview { if (subtitleFailure) error("subtitle failure"); return ResolvedDramaPreview(resolverUrl,subtitleExpiry ?: expiry) }
         var unlockResult = DramaUnlockResult(true)
@@ -540,5 +543,99 @@ class ShortDramaPlaybackControllerTest {
             val loads=events.values.filter{it.first=="short_drama_load_result"}
             assertTrue(loads.isEmpty());assertEquals("new",c.detail?.dramaId)
         }finally{scope.cancel()}
+    }
+    @Test fun vipAuthorizationRejectReportsCompleteTarget() {
+        for ((code,status) in listOf("VIP_REQUIRED" to 403,"VIP_EXPIRED" to 403,"VIP_REQUIRED" to 200,"VIP_EXPIRED" to 200)) {
+            val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+            try {
+                val gateway=Gateway().apply { vipA=true; reason="allowed"; playFailureCode=code; playFailureStatus=status }
+                val events=OutcomeEvents()
+                val c=ShortDramaPlaybackController(gateway,scope,Store()).apply { analytics=DramaAnalytics(events){"user"} }
+                c.start("d","a")
+                assertEquals(DramaPlaybackAction.VipRequired,c.action)
+                val checks=events.values.filter {it.first=="short_next_ep_check_vip"}.map {it.second}
+                assertEquals(listOf("pass","reject"),checks.map {it["check_result"]})
+                assertEquals("d",checks.last()["drama_id"])
+                assertEquals("a",checks.last()["next_episode_id"])
+                assertEquals("short_vip_limit",checks.last()["source"])
+                assertTrue(gateway.keys.isEmpty())
+                c.close()
+            } finally { scope.cancel() }
+        }
+    }
+    @Test fun vipRenewalRejectIsOnceUntilPermissionRestoredThenReportsPassAgain() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        try {
+            val gateway=Gateway().apply {vipA=true;reason="allowed"}
+            val events=OutcomeEvents()
+            val c=ShortDramaPlaybackController(gateway,scope,Store()).apply {analytics=DramaAnalytics(events){"user"}}
+            c.start("d","a")
+            gateway.refreshFailure="VIP_EXPIRED"; gateway.refreshFailureStatus=403
+            c.retry();c.retry()
+            assertEquals(listOf("pass","reject"),events.values.filter {it.first=="short_next_ep_check_vip"}.map {it.second["check_result"]})
+            gateway.refreshFailure=null;c.retry();c.retry()
+            assertEquals(listOf("pass","reject","pass"),events.values.filter {it.first=="short_next_ep_check_vip"}.map {it.second["check_result"]})
+            assertEquals(1,gateway.plays);assertTrue(gateway.keys.isEmpty());c.close()
+        } finally { scope.cancel() }
+    }
+    @Test fun unknownAuthorizationFailuresNeverInventVipReject() {
+        for ((code,status) in listOf("HOME_NETWORK_ERROR" to 0,"VIP_REQUIRED" to 503,"VIP_EXPIRED" to 408,"VIP_REQUIRED" to 429)) {
+            val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+            try {
+                val gateway=Gateway().apply {vipA=true;reason="allowed";playFailureCode=code;playFailureStatus=status}
+                val events=OutcomeEvents()
+                val c=ShortDramaPlaybackController(gateway,scope,Store()).apply {analytics=DramaAnalytics(events){"user"}}
+                c.start("d","a")
+                assertEquals(listOf("pass"),events.values.filter {it.first=="short_next_ep_check_vip"}.map {it.second["check_result"]})
+                c.close()
+            } finally { scope.cancel() }
+        }
+    }
+    @Test fun firstEntryManualSelectionAndAutomaticNextAllCheckVipButHomePreviewDoesNot() {
+        for (entry in listOf("first","manual","next","home")) {
+            val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+            try {
+                val gateway=Gateway().apply {nextReason="VIP_REQUIRED"; if(entry=="first"||entry=="home"){vipA=true;reason="VIP_REQUIRED";unlocked=false}}
+                val events=OutcomeEvents()
+                val c=ShortDramaPlaybackController(gateway,scope,Store()).apply {analytics=DramaAnalytics(events){"user"};if(entry=="home")analyticsPage="home"}
+                c.start("d","a")
+                if(entry=="manual")c.selectEpisode("b")
+                if(entry=="next")c.episodeEnded("a",requireNotNull(c.grant).authorizationId)
+                val checks=events.values.filter {it.first=="short_next_ep_check_vip"}.map {it.second}
+                if(entry=="home") assertTrue(checks.isEmpty()) else {
+                    assertEquals(1,checks.size)
+                    assertEquals("reject",checks.single()["check_result"])
+                    assertEquals(if(entry=="first")"a" else "b",checks.single()["next_episode_id"])
+                    assertEquals("d",checks.single()["drama_id"])
+                    assertEquals("short_vip_limit",checks.single()["source"])
+                }
+                assertTrue(gateway.keys.isEmpty());c.close()
+            } finally { scope.cancel() }
+        }
+    }
+    @Test fun authoritativeUnlockVipDenialAlsoReportsRejectWithoutAnotherCharge() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        try {
+            val gateway=Gateway().apply {vipA=true;unlocked=false;failure="VIP_REQUIRED";failureStatus=403}
+            val events=OutcomeEvents()
+            val c=ShortDramaPlaybackController(gateway,scope,Store()).apply {analytics=DramaAnalytics(events){"user"}}
+            c.start("d","a");c.confirmUnlock()
+            assertEquals(DramaPlaybackAction.VipRequired,c.action)
+            assertEquals(listOf("pass","reject"),events.values.filter {it.first=="short_next_ep_check_vip"}.map {it.second["check_result"]})
+            assertEquals(1,gateway.keys.size);assertEquals(0,gateway.plays);c.close()
+        } finally {scope.cancel()}
+    }
+    @Test fun vipPlayAuthorizationCanRecoverAfterDefinitiveDenial() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        try {
+            val gateway=Gateway().apply {vipA=true;reason="allowed";playFailureCode="VIP_REQUIRED";playFailureStatus=403}
+            val events=OutcomeEvents()
+            val c=ShortDramaPlaybackController(gateway,scope,Store()).apply {analytics=DramaAnalytics(events){"user"}}
+            c.start("d","a");assertEquals(DramaPlaybackAction.VipRequired,c.action)
+            gateway.playFailureCode=null;c.retry()
+            assertEquals(listOf("pass","reject","pass"),events.values.filter {it.first=="short_next_ep_check_vip"}.map {it.second["check_result"]})
+            assertNotNull(c.media);assertEquals(DramaPlaybackAction.None,c.action)
+            assertTrue(gateway.keys.isEmpty());c.close()
+        } finally {scope.cancel()}
     }
 }

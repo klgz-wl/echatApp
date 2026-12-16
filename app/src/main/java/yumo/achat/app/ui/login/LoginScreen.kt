@@ -94,7 +94,6 @@ fun LoginScreen(
     fun closeKeyboard() { keyboard?.hide(); focus.clearFocus() }
     fun submitAccount() {
         if (submitting) return
-        telemetry.event("login_account_submit","account_pwd",mapOf("submit_result" to "ready"))
         closeKeyboard()
         localError = if (!agreed) R.string.login_agreement_required
         else if (!validLoginInput(account, password)) {

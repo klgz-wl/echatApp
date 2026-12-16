@@ -19,7 +19,7 @@ internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRech
     val state=controller.state
     val analytics=LocalLiveAnalytics.current
     fun context()=controller.analyticsProperties()+mapOf<String,Any>("page_name" to "live_room","page_variant" to "live_room","source" to source)
-    fun reportEvent(name:String,properties:Map<String,Any> = emptyMap())=analytics.event(name,context()+mapOf("report_mode" to "local")+properties)
+    fun reportEvent(name:String,properties:Map<String,Any> = emptyMap())=analytics.event(name,context()+properties)
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var showReport by remember(controller){mutableStateOf(false)}
     var reporting by remember(controller){mutableStateOf(false)}
@@ -62,7 +62,7 @@ internal fun LiveRoomRoute(controller:LiveRoomController,onLeave:()->Unit,onRech
         LiveRoomUi(state.name,state.avatarUrl,state.audience,state.privateActive,
             state.media!=null,state.elapsedSeconds,state.muted,
             state.messages.map{LiveMessageUi(it.id,it.name,it.text,own=it.own,gift=it.gift,giftIcon=it.giftIcon)},state.busy,visibleError,state.commentSentSerial,state.lastSentComment),
-        onClose=::closeRoom,onMute=controller::toggleMute,onReport={if(!showReport){Unit;showReport=true}},
+        onClose=::closeRoom,onMute=controller::toggleMute,onReport={if(!showReport){reportEvent("live_report_click");showReport=true}},
         onTip={controller.openGifts(false)},
         onPrivate={controller.openQuote(availableBalance)},onActions={controller.openGifts(true)},
         onSend=controller::sendComment,onRetry=controller::retry,

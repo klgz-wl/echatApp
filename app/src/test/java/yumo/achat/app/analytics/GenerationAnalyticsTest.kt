@@ -14,12 +14,12 @@ class GenerationAnalyticsTest {
         val context = GenerationAnalyticsContext("template-1", "category-1", "video", "video_home_feed", "fast", 9)
 
         analytics.clickGenerate(context, "request-1")
-        analytics.submit(context, "request-1")
+        analytics.submit(context, "request-1", task("processing"))
 
         assertEquals("request-1", tracker.single("face_swap_gen_click").parameters["gen_id"])
         assertFalse(tracker.single("face_swap_gen_click").parameters.containsKey("consume_coin"))
         assertEquals("request-1", tracker.single("face_swap_gen_submit").parameters["gen_id"])
-        assertFalse(tracker.single("face_swap_gen_submit").parameters.containsKey("consume_coin"))
+        assertEquals(9L, tracker.single("face_swap_gen_submit").parameters["consume_coin"])
     }
 
     @Test
@@ -86,6 +86,48 @@ class GenerationAnalyticsTest {
             GenerationAnalyticsContext("t", "", "video", "video", "fast", 99), "request",
             "task", "succeeded", "fast", 99, hasDiamondCost = true)
         assertFalse(tracker.single("face_swap_gen_success").parameters.containsKey("cost_coin"))
+    }
+
+    @Test fun `accepted submit uses original charged amount instead of either quote`() {
+        val tracker=RecordingTracker()
+        val context=GenerationAnalyticsContext("template-1","","video","video_home_feed","fast",99,true)
+        GenerationAnalytics(tracker){"replacement"}.submit(context,"request",task("processing").copy(
+            diamondCost=88, debitSnapshot=yumo.achat.core.wallet.WalletDebitSnapshot.fromFields(10,7,3)),"original")
+        val event=tracker.single("face_swap_gen_submit")
+        assertEquals(7L,event.parameters["consume_coin"])
+        assertEquals("template-1",event.parameters["card_id"])
+        assertEquals("video_vip",event.parameters["card_type"])
+        assertEquals("video_home_feed",event.parameters["source"])
+        assertEquals("original",event.userId)
+        assertEquals("generation:task-1:submit",event.onceKey)
+    }
+    @Test fun `accepted submit preserves confirmed zero but never guesses absent debit`() {
+        val context=GenerationAnalyticsContext("template-1","","video","video_home_feed","fast",99)
+        for (debit in listOf(yumo.achat.core.wallet.WalletDebitSnapshot.fromFields(10,0,10),null)) {
+            val tracker=RecordingTracker()
+            GenerationAnalytics(tracker){"owner"}.submit(context,"request",task("processing").copy(debitSnapshot=debit))
+            val parameters=tracker.single("face_swap_gen_submit").parameters
+            if(debit==null)assertFalse(parameters.containsKey("consume_coin"))else assertEquals(0L,parameters["consume_coin"])
+        }
+    }
+    @Test fun `idempotent accepted task replay has stable queue dedupe identity`() {
+        val tracker=RecordingTracker()
+        val context=GenerationAnalyticsContext("template-1","","video","video_home_feed","fast",9)
+        val analytics=GenerationAnalytics(tracker){"owner"}
+        analytics.submit(context,"request",task("processing"))
+        analytics.submit(context,"retry-request",task("processing"))
+        assertEquals(listOf("generation:task-1:submit","generation:task-1:submit"),tracker.events.map {it.onceKey})
+        assertEquals(listOf("face_swap_gen_submit","face_swap_gen_submit"),tracker.events.map {it.name})
+    }
+    @Test fun `image creation never emits video submission and telemetry exceptions do not escape`() {
+        val tracker=RecordingTracker()
+        val context=GenerationAnalyticsContext("template-1","","image","image","fast",9)
+        GenerationAnalytics(tracker){"owner"}.submit(context,"request",task("processing"))
+        assertEquals(emptyList<RecordingTracker.Event>(),tracker.events)
+        val throwing=object:EventTracker {
+            override fun track(name:String,parameters:Map<String,Any>,userId:String?,onceKey:String?){error("sink failed")}
+        }
+        GenerationAnalytics(throwing){"owner"}.submit(context.copy(modality="video"),"request",task("processing"))
     }
 
     private fun task(status: String) = VisualGenerationTask(

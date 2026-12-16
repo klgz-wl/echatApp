@@ -64,4 +64,12 @@ class TemplateFeedNavigationTest {
         assertEquals(1, templatePagerPrecomposedPageCount(totalItems = 2))
         assertEquals(1, templatePagerPrecomposedPageCount(totalItems = 6))
     }
+    @Test fun `telemetry keeps one based indices on ordinary and cyclic movement`() {
+        assertEquals(mapOf("from_card_index" to 1, "to_card_index" to 2, "slide_direction" to "up"), templateSlideProperties(3, 4, 3))
+        assertEquals(mapOf("from_card_index" to 3, "to_card_index" to 1, "slide_direction" to "up"), templateSlideProperties(5, 6, 3))
+        assertEquals(mapOf("from_card_index" to 1, "to_card_index" to 3, "slide_direction" to "down"), templateSlideProperties(6, 5, 3))
+        assertEquals(null, templateSlideProperties(3, 3, 3))
+        assertEquals(null, templateSlideProperties(3, 6, 3))
+        assertEquals(null, templateSlideProperties(0, 1, 1))
+    }
 }

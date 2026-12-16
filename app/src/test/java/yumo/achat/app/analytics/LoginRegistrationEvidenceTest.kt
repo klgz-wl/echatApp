@@ -24,4 +24,22 @@ class LoginRegistrationEvidenceTest {
         assertEquals("login", receipt.source)
         assertEquals(1234L, receipt.eventTime)
     }
+    @Test fun `explicit new and existing account responses classify deferred submit`() {
+        for ((isNew, expected) in listOf(true to "new_user", false to "exist_user")) {
+            val session=AuthSession("user","t","r","s",false,isNewUser=isNew)
+            assertEquals(mapOf("account_input_type" to expected, "submit_result" to "ready"),accountSubmitParameters(session,true))
+        }
+    }
+    @Test fun `missing response flag never fabricates account submission classification`() {
+        val session=AuthSession("user","t","r","s",false,isNewUser=null)
+        assertNull(accountSubmitParameters(session,true))
+    }
+    @Test fun `anonymous and restored sessions never create account submit events`() {
+        for (isNew in listOf(true,false,null)) {
+            val session=AuthSession("user","t","r","s",true,isNewUser=isNew)
+            assertNull(accountSubmitParameters(session,true))
+            assertNull(accountSubmitParameters(session,false))
+            assertNull(accountSubmitParameters(session.copy(isAnonymous=false),false))
+        }
+    }
 }

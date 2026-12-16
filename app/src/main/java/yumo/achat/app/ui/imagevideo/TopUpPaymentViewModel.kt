@@ -180,6 +180,10 @@ internal class CoreTopUpPaymentController(
         return { lease?.allowed() ?: true }
     }
 
+    internal val hasUnresolvedShopPayment: Boolean
+        get() = coreState.record?.let { it.officialPurchasePending || it.officialResultUnconfirmed || it.stage !in setOf(PaymentStage.SUCCESS, PaymentStage.FAILED, PaymentStage.ACCESS_DENIED, PaymentStage.CLOSED, PaymentStage.TIMED_OUT) || it.unresolved } == true ||
+            purchaseState.status in setOf(CoinPurchaseStatus.BUSY, CoinPurchaseStatus.PENDING, CoinPurchaseStatus.AWAITING_FULFILLMENT)
+
     private var products: Map<String, StoreProduct> = emptyMap()
     private var userInfo: StoreUserInfo? = null
     private var coreState: PaymentViewState = PaymentViewState()

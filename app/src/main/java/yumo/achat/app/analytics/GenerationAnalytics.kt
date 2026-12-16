@@ -22,7 +22,16 @@ internal class GenerationAnalytics(private val events: EventTracker, private val
             vip?.let { put("vip_status", if (it) "yes" else "no") }
         })
     }
-    fun submit(context: GenerationAnalyticsContext, requestId: String) = event(context,"face_swap_gen_submit",mapOf("gen_id" to requestId))
+    fun submit(context: GenerationAnalyticsContext, requestId: String, task: VisualGenerationTask, ownerUserId: String? = userId()) {
+        if (context.modality != "video") return
+        // Accepted task creation owns this observation; telemetry cannot orphan the real task.
+        runCatching {
+            events.trackProduct("face_swap_gen_submit", context.properties() + buildMap<String, Any> {
+                put("gen_id", requestId)
+                task.debitSnapshot?.let { put("consume_coin", it.chargedAmount) }
+            }, ownerUserId, "generation:${task.taskId}:submit")
+        }
+    }
     fun terminalResult(context: GenerationAnalyticsContext, requestId: String, task: VisualGenerationTask, submittedAtMillis: Long = 0) =
         terminalResult(context, requestId, task.taskId, task.status, task.quality, task.diamondCost, submittedAtMillis, task.resource?.durationSeconds, debitSnapshot = task.debitSnapshot)
     fun terminalResult(context: GenerationAnalyticsContext, requestId: String, taskId: String, status: String,

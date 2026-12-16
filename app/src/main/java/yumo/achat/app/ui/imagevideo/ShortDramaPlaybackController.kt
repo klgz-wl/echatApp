@@ -24,7 +24,17 @@ class ShortDramaPlaybackController(
     internal var analyticsPage:String = "short_drama_player"
     internal var analyticsClock:()->Long = android.os.SystemClock::elapsedRealtime
     private var analyticsRetry=false
-    private val vipResults = mutableSetOf<Pair<String, String>>()
+    private var lastVipResult: Pair<String, String>? = null
+    private fun reportVipResult(result: String) {
+        if (analyticsPage == "home") return
+        val target = episode ?: return
+        val fact = target.episodeId to result
+        if (lastVipResult == fact) return
+        lastVipResult = fact
+        analytics.event("short_next_ep_check_vip", contentProperties(target.episodeId) +
+            dramaEpisodeRights(target) + mapOf("next_episode_id" to target.episodeId,
+                "check_result" to result, "source" to "short_vip_limit"))
+    }
     private fun contentProperties(id:String?=episode?.episodeId):Map<String,Any> = buildMap {
         dramaId?.let{put("drama_id",it)};id?.let{put("episode_id",it)}
         put("entry_source",if(analyticsPage=="home")"home_short_drama"else analytics.entrySource)
@@ -161,7 +171,7 @@ class ShortDramaPlaybackController(
     }
     private fun switch(block: suspend () -> Unit) {
         rechargeEpisode=null;rechargeConfirmed=false;analyticsRetry=false
-        vipResults.clear()
+        lastVipResult = null
         generation++; work?.cancel(); renewal?.cancel(); subtitleJob?.cancel(); subtitleVersion++
         grant = null; media = null; subtitleMedia = null; selectedSubtitleId = null
         resumeAfterMediaError = false; deferredPlay = false
@@ -185,12 +195,7 @@ class ShortDramaPlaybackController(
         ensureCurrent(version)
         detail = result
         episode = result.episodes.firstOrNull { it.episodeId == id } ?: if (id == null) result.episodes.minByOrNull { it.episodeNumber } else null
-        if (analyticsPage != "home") episode?.let { e ->
-            dramaVipCheckResult(e)?.let { result ->
-                if (vipResults.add(e.episodeId to result)) analytics.event("short_next_ep_check_vip",
-                    contentProperties(e.episodeId) + dramaEpisodeRights(e) + mapOf("next_episode_id" to e.episodeId, "check_result" to result, "source" to "short_vip_limit"))
-            }
-        }
+        episode?.let { dramaVipCheckResult(it) }?.let(::reportVipResult)
     }
     private suspend fun load(id: String?) { fresh(id); playIfAllowed() }
     private suspend fun playIfAllowed() {
@@ -204,6 +209,7 @@ class ShortDramaPlaybackController(
             HomeLoadDiagnostics.timed("full_authorization") {gateway.playDramaEpisode(requireNotNull(dramaId),e.episodeId)}.also{ensureCurrent(version);validateExpiry(it.expiresAt)}
         }
         grant = result
+        if (episode?.vip == true) reportVipResult("pass")
         resolve(result)
     }
     private suspend fun resolve(value: DramaPlaybackGrant) {
@@ -240,7 +246,9 @@ class ShortDramaPlaybackController(
                     throw HomeFeedServiceException("DRAMA_REFRESH_NOT_EXTENDED")
             }
         }
-        grant = result; resolve(result)
+        grant = result
+        if (episode?.vip == true) reportVipResult("pass")
+        resolve(result)
         val effectiveExpiry = listOfNotNull(result.expiresAt, media?.expiresAt, subtitleMedia?.expiresAt).minOf { validateExpiry(it) }
         if (effectiveExpiry <= previousExpiry && effectiveExpiry - now() <= 20_000) {
             throw HomeFeedServiceException("DRAMA_REFRESH_NOT_EXTENDED")
@@ -363,6 +371,10 @@ class ShortDramaPlaybackController(
         if (errorCode in setOf("GRANT_DENIED", "CONTENT_UNAVAILABLE", "MEDIA_UNAVAILABLE", "DRAMA_UNAVAILABLE", "EPISODE_UNAVAILABLE", "NOT_FOUND")) {
             grant = null; deferredPlay = false
         }
+        if (errorCode in setOf("VIP_REQUIRED", "VIP_EXPIRED") && e is HomeFeedServiceException &&
+            (e.statusCode == 0 || e.statusCode in 200..299 || (e.statusCode in 400..499 && e.statusCode !in setOf(408, 429)))) {
+            reportVipResult("reject")
+        }
         action = when (errorCode) {
             "INSUFFICIENT_BALANCE" -> {
                 pendingUnlock?.let {rechargeEpisode=RechargeEpisode(it.dramaId,it.episodeId,it.amount)}
@@ -410,7 +422,7 @@ class ShortDramaPlaybackController(
     fun setMuted(value: Boolean) { muted = value }
     @JvmName("changeSpeed")
     fun setSpeed(value: Float) { if (value.isFinite() && value in 0.25f..3f) speed = value }
-    fun close() { finishViewing("exit");closed = true; vipResults.clear()
+    fun close() { finishViewing("exit");closed = true; lastVipResult = null
         generation++; work?.cancel(); renewal?.cancel(); subtitleJob?.cancel(); grant = null; media = null; subtitleMedia = null }
 }
 

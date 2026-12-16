@@ -48,4 +48,11 @@ class PageAnalyticsMappingTest {
         assertEquals("media", analyticsPageName(ImageToVideoDestination.MyTasks, 0, true))
         assertEquals("settings", analyticsPageName(ImageToVideoDestination.EditName, 3, false))
     }
+    @Test fun `profile buttons retain first origin and distinguish zero wallet from unknown`() {
+        val fields=profileButtonProperties("profile_coin", "live_home_setting", 0)
+        assertEquals("profile_coin",fields["source"])
+        assertEquals("live_home_setting",fields["origin_source"])
+        assertEquals(0L,fields["current_coin"])
+        assertEquals(false,profileButtonProperties("profile_coin", "live_home_setting").containsKey("current_coin"))
+    }
 }

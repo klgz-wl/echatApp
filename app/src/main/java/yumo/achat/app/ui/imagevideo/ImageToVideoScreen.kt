@@ -1359,12 +1359,12 @@ private fun ImageToVideoHomeScreen(
         val route = routeFromBottomNavigation(navigationIndex)
         val previousNavigation = selectedNavigation
         if(navigationIndex == 3 && profileEntrySource == null) {
+            settingsReturnNavigation = previousNavigation
             profileEntrySource = acceptProfileEntrySource(profileEntrySource, when(previousNavigation) { 5 -> "video_home_setting"; 6 -> "live_home_setting"; 4 -> "short_home_setting"; else -> "home_setting" })
             val event = when(previousNavigation) { 5 -> "video_home_setting_click"; 0 -> "home_setting_click"; else -> null }
             event?.let { analytics.trackProduct(it, mapOf("source" to if(previousNavigation == 0) "home_feed" else profileEntrySource.orEmpty(), "page_name" to if(previousNavigation == 0) "home" else "video_home", "page_variant" to "feed"), startupSession.userId) }
         }
         if(navigationIndex !in setOf(2,3) && previousNavigation in setOf(2,3)) profileEntrySource = null
-        if (navigationIndex == 3 && previousNavigation != 3) settingsReturnNavigation = previousNavigation
         setPendingTopUpReturnRoute(topUpReturnTargetForManualEntry())
         if (navigationIndex == 2) topUpEntrySource = "main"
 
@@ -1427,7 +1427,7 @@ private fun ImageToVideoHomeScreen(
         selectedDramaEpisodeId?.let { put("next_episode_id",it) }
     }
     fun navigateFromBalanceBadge() {
-        if(selectedNavigation == 3) analytics.trackProduct("profile_coin_btn_click", mapOf("source" to if(profileEntrySource == "home_setting") "profile_page" else "profile_coin", "page_name" to "profile", "page_variant" to "normal"), startupSession.userId)
+        if(selectedNavigation == 3) analytics.trackProduct("profile_coin_btn_click", profileButtonProperties("profile_coin", profileEntrySource, backendState.liveAvailableBalance()), startupSession.userId)
 
         navigateToBalanceRecharge()
     }
@@ -1446,7 +1446,7 @@ private fun ImageToVideoHomeScreen(
     }
 
     fun navigateFromVipBadge() {
-        if(selectedNavigation == 3) analytics.trackProduct("profile_vip_btn_click", mapOf("source" to if(profileEntrySource == "home_setting") "profile_page" else "profile_vip", "page_name" to "profile", "page_variant" to "normal"), startupSession.userId)
+        if(selectedNavigation == 3) analytics.trackProduct("profile_vip_btn_click", profileButtonProperties("profile_vip", profileEntrySource), startupSession.userId)
         if (selectedNavigation==0 || selectedNavigation==4) {
             subscriptionReturnDestination=ImageToVideoDestination.Templates
             subscriptionEntrySource=if(selectedNavigation==4) "short" else "home"
@@ -1983,6 +1983,17 @@ private fun ImageToVideoHomeScreen(
     TrackLiveSheetExposure(liveSheetId.takeIf { liveViewModel.room != null }, analytics, startupSession.userId,
         ready = !externalCheckoutActive && !topUpState.isLoading && topUpState.catalog != null, parameters = liveViewModel.room?.rechargeProperties() ?: liveRoomContext)
 
+    TrackCoinShopExit(
+        visit = when {
+            liveSheetId != null && liveViewModel.room != null -> liveSheetId
+            destination == ImageToVideoDestination.Templates && selectedNavigation == 2 -> "coin_page"
+            else -> null
+        },
+        tracker = analytics, owner = startupSession.userId, controller = topUpPaymentController,
+        properties = if(liveSheetId != null) liveViewModel.room?.rechargeProperties().orEmpty() + mapOf("source" to "live_room")
+            else generationCommerceContext() + mapOf("source" to topUpEntrySource),
+    )
+
     TrackDramaCommercePresentation(
         analytics = dramaAnalytics,
         subscriptionTrigger = subscriptionEntrySource.takeIf {
@@ -1995,6 +2006,7 @@ private fun ImageToVideoHomeScreen(
     )
 
     BackHandler(destination == ImageToVideoDestination.Templates && selectedNavigation == 3) {
+        profileEntrySource = null
         selectedNavigation = settingsReturnNavigation
     }
 
@@ -2711,11 +2723,13 @@ internal fun TemplateFeedPager(
             }
         }
     }
-    var previousIndex by remember { mutableIntStateOf(templateFeedIndexForPagerPage(pagerState.currentPage, templates.size)) }
+    var previousPage by remember { mutableIntStateOf(pagerState.currentPage) }
     LaunchedEffect(pagerState.currentPage) {
-        val index=templateFeedIndexForPagerPage(pagerState.currentPage,templates.size)
-        if(videoAnalytics && index != previousIndex) tracker.trackProduct("video_card_slide",mapOf("page_name" to "video_home","page_variant" to "feed","from_card_index" to previousIndex+1,"to_card_index" to index+1,"slide_direction" to if(index>previousIndex) "up" else "down"),analyticsUserId)
-        previousIndex=index;lastVisibleIndex=index+1
+        val page = pagerState.currentPage
+        val slide = templateSlideProperties(previousPage, page, templates.size)
+        if(videoAnalytics && slide != null) tracker.trackProduct("video_card_slide",mapOf("page_name" to "video_home","page_variant" to "feed") + slide,analyticsUserId)
+        previousPage=page
+        lastVisibleIndex=templateFeedIndexForPagerPage(page,templates.size)
     }
     val prepareEnabled=foreground && isPlaying
     val currentPage=pagerState.currentPage
@@ -5478,7 +5492,6 @@ private fun UploadPhotoScreen(
                             return@launch
                         }
                         val submittedAtMillis = System.currentTimeMillis()
-                        generationAnalytics.submit(template.analyticsContext(),submissionKey.idempotencyKey)
                         val task = repository.createVisualGenerationTask(
                             modality = template.modality,
                             templateId = template.templateId,
@@ -5488,6 +5501,7 @@ private fun UploadPhotoScreen(
                             catalogContext = template.catalogContext,
                         )
 
+                        generationAnalytics.submit(template.analyticsContext(), submissionKey.idempotencyKey, task, analyticsUserId)
                         currentTask = task
                         onTaskCreated(
                             task,
