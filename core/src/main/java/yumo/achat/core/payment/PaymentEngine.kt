@@ -671,7 +671,10 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
                 PaymentStage.AWAITING_FULFILLMENT, PaymentStage.UNCERTAIN -> "pending"
                 else -> if(authoritativeStatus=="pending"&&(next.openedAt!=null||next.officialSdkLaunchAccepted))"pending"else null
             }
-            analyticsResult?.let { tracker.spreadsheetPaymentResult(next.productType == "membership", it, paymentValues(next,it,"status",if(it == "fail") next.error else null),next.userId,next.orderId!!) }
+            // A read-only pending lookup cannot undo a confirmed Play checkout cancellation.
+            // Paid/receipt progress leaves locallyReleased and still reports pending/success.
+            analyticsResult?.takeUnless { it == "pending" && next.officialUserCancelled && next.locallyReleased }
+                ?.let { tracker.spreadsheetPaymentResult(next.productType == "membership", it, paymentValues(next,it,"status",if(it == "fail") next.error else null),next.userId,next.orderId!!) }
         }
         val awaiting = next.stage == PaymentStage.AWAITING_FULFILLMENT
         val timeout = next.thirdParty && next.unresolved && next.expired(clock.now())
