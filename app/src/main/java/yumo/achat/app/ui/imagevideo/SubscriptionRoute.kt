@@ -21,25 +21,25 @@ import yumo.achat.core.backend.StoreProduct
 import yumo.achat.core.billing.SubscriptionPurchaseStage
 
 @Composable
-internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isVip: Boolean?, onBack: () -> Unit, templateEntry: Boolean = false, analyticsContext: Map<String, Any> = emptyMap()) {
+internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isVip: Boolean?, onBack: (String?) -> Unit, templateEntry: Boolean = false, analyticsContext: Map<String, Any> = emptyMap(), returnVisit: SubscriptionReturnVisit? = null, isCurrentVisit:()->Boolean = {true}) {
     val viewModel: SubscriptionViewModel = hiltViewModel()
     val payment by viewModel.purchases.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val analytics = remember(context) { yumo.achat.app.analytics.AchatAnalyticsRuntime.get(context.applicationContext) }
-    val owner = remember(repository) { analytics.currentUserId() }
-    val enteredAt = remember(repository, trigger) { android.os.SystemClock.elapsedRealtime() }
-    val entryOrder = remember(repository, trigger) { payment.fulfilledOrderId }
-    var viewReported by remember(repository, trigger) { mutableStateOf(false) }
+    val owner = remember(repository, returnVisit?.id) { returnVisit?.owner ?: analytics.currentUserId() }
+    val enteredAt = remember(repository, trigger, returnVisit?.id) { android.os.SystemClock.elapsedRealtime() }
+    val entryOrder = remember(repository, trigger, returnVisit?.id) { if(returnVisit!=null) returnVisit.entryOrder else payment.fulfilledOrderId }
+    var viewReported by remember(repository, trigger, returnVisit?.id) { mutableStateOf(false) }
     fun event(name:String,fields:Map<String,Any> = emptyMap(),key:String?=null) {
-        if (owner != analytics.currentUserId()) return
+        if (owner != analytics.currentUserId() || !isCurrentVisit()) return
         runCatching { analytics.track(name,analyticsContext+mapOf("source" to trigger,"page_name" to "subscribe","page_variant" to "normal")+fields,owner,key) }
     }
     fun leave() {
+        if(returnVisit!=null && !isCurrentVisit())return
         val order=payment.fulfilledOrderId
-        val success=payment.stage==SubscriptionPurchaseStage.Success && order!=null && order!=entryOrder
+        val success=payment.stage==SubscriptionPurchaseStage.Success && payment.ownerUserId==owner && order!=null && order!=entryOrder && returnVisit!=null && payment.fulfilledReturnVisitId==returnVisit.id
         if(!success && payment.stage !in setOf(SubscriptionPurchaseStage.Pending,SubscriptionPurchaseStage.Purchasing,SubscriptionPurchaseStage.AwaitingFulfillment)) event("subscribe_back_cancel")
-        onBack()
-        if(success)event("subscribe_success_back",mapOf("source" to "subscribe_success_back","order_id" to order!!),"subscription:return:$order")
+        onBack(order.takeIf { success })
     }
     val resources = LocalResources.current
     val locale = LocalConfiguration.current.locales[0]
@@ -127,7 +127,7 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         val offer = if (product != null && playProduct != null) subscriptionOfferForProduct(playProduct, product.value) else null
         val activity = context as? Activity
         if (product != null && offer != null && activity != null) {
-            viewModel.buy(activity, product.id, product.officialProductId, offer.pricingPhases.single().billingPeriod, trigger, isVip, orderTriggerContext(trigger, subscription = true, details = analyticsContext))
+            viewModel.buy(activity, product.id, product.officialProductId, offer.pricingPhases.single().billingPeriod, trigger, isVip, orderTriggerContext(trigger, subscription = true, details = analyticsContext),analyticsReturnVisitId=returnVisit?.id)
         } else {
             val messageRes = if (product == null || offer == null) R.string.subscription_play_plan_unavailable
                 else R.string.subscription_purchase_retry_error

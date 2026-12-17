@@ -29,6 +29,7 @@ data class SubscriptionPurchaseUiState(
     val canRetrySamePlan: Boolean = false,
     val canChangePlan: Boolean = false,
     val fulfilledOrderId: String? = null, val ownerUserId: String? = null,
+    val fulfilledReturnVisitId: String? = null,
     val hasUnresolvedOrder: Boolean = false,
     val unavailableProductIds: Set<String> = emptySet(),
 )
@@ -85,7 +86,7 @@ internal fun subscriptionOrderPricing(mode: String?): SubscriptionOrderPricing? 
 }
 
 @Serializable
-private data class SubscriptionOrder(
+internal data class SubscriptionOrder(
     val owner: String, val productId: String, val sku: String, val period: String,
     val requestId: String, val orderId: String? = null,
     val priceMicros: Long? = null, val currency: String? = null,
@@ -96,6 +97,7 @@ private data class SubscriptionOrder(
     val triggerContext: Map<String, String>? = null,
     val orderCreationSource: String? = null, val orderCreateStarted: Boolean = false,
     val obfuscatedAccountId: String? = null, val obfuscatedProfileId: String? = null,
+    val analyticsReturnVisitId: String? = null,
 ) { override fun toString() = "SubscriptionOrder(identity hidden)" }
 
 @Singleton
@@ -174,12 +176,13 @@ class SubscriptionPurchaseController @Inject constructor(
         check(prefs.edit().putString(order.owner, json.encodeToString(order)).commit())
     }
     private fun publish(session: Session, stage: SubscriptionPurchaseStage, product: String? = null, error: String? = null,
-        canRetrySamePlan: Boolean = false, canChangePlan: Boolean = false, fulfilledOrderId: String? = null) {
+        canRetrySamePlan: Boolean = false, canChangePlan: Boolean = false, fulfilledOrderId: String? = null, fulfilledReturnVisitId:String?=null) {
         requireOwner(session)
         mutable.value = mutable.value.copy(stage = stage, productId = product, error = error,
             canRetrySamePlan = canRetrySamePlan, canChangePlan = canChangePlan,
             hasUnresolvedOrder = prefs.contains(session.userId),
-            ownerUserId = session.userId, fulfilledOrderId = fulfilledOrderId ?: mutable.value.fulfilledOrderId)
+            ownerUserId = session.userId, fulfilledOrderId = fulfilledOrderId ?: mutable.value.fulfilledOrderId,
+            fulfilledReturnVisitId = if(fulfilledOrderId!=null) fulfilledReturnVisitId else mutable.value.fulfilledReturnVisitId)
     }
     private fun history(owner: String): List<SubscriptionOrder> = prefs.getString(owner + "_history", null)?.let {
         json.decodeFromString<List<SubscriptionOrder>>(it).also { orders -> check(orders.all { order -> order.owner == owner }) }
@@ -216,7 +219,7 @@ class SubscriptionPurchaseController @Inject constructor(
         }
     }
 
-    suspend fun buy(activity: Activity, productId: String, sku: String, billingPeriod: String, trigger: String = "subscription", isVip: Boolean? = null, triggerContext: Map<String, String>? = null) = lock.withLock {
+    suspend fun buy(activity: Activity, productId: String, sku: String, billingPeriod: String, trigger: String = "subscription", isVip: Boolean? = null, triggerContext: Map<String, String>? = null, analyticsReturnVisitId:String?=null) = lock.withLock {
         val session = active()
         var operation = "admission"
         var creatingRequestId: String? = null
@@ -280,7 +283,7 @@ class SubscriptionPurchaseController @Inject constructor(
             }
             var order = existing ?: SubscriptionOrder(session.userId, productId, sku, billingPeriod, UUID.randomUUID().toString(),
                 trigger = trigger, triggerContext = triggerContext?.toMap(), isVip = isVip, purchaseId = UUID.randomUUID().toString(),
-                orderCreationSource = orders.creationSource).also { save(it) }
+                orderCreationSource = orders.creationSource, analyticsReturnVisitId=analyticsReturnVisitId).also { save(it) }
             if (order.orderId == null) {
                 operation = "create_order"
                 creatingRequestId = order.requestId
@@ -455,7 +458,7 @@ class SubscriptionPurchaseController @Inject constructor(
         catch (_: Exception) {
             if (sessions.current?.epoch == session.epoch) {
                 val saved = runCatching { read(session.userId) }.getOrNull()
-                if (saved?.fulfilled == true) publish(session, SubscriptionPurchaseStage.Success, saved.productId, fulfilledOrderId = saved.orderId)
+                if (saved?.fulfilled == true) publish(session, SubscriptionPurchaseStage.Success, saved.productId, fulfilledOrderId = saved.orderId, fulfilledReturnVisitId=saved.analyticsReturnVisitId)
                 else if (saved != null) publish(session, SubscriptionPurchaseStage.Error, saved.productId, "subscription_verification_pending")
             }
             false
@@ -512,7 +515,7 @@ class SubscriptionPurchaseController @Inject constructor(
         if (!payments.status(orderId, session).successful) error("subscription_recovery_pending")
         requireOwner(session)
         paymentResult(order,"success")
-        mutable.value = mutable.value.copy(fulfilledOrderId = orderId, ownerUserId = session.userId)
+        mutable.value = mutable.value.copy(fulfilledOrderId = orderId, ownerUserId = session.userId, fulfilledReturnVisitId=order.analyticsReturnVisitId)
         if (!acknowledged) error("subscription_ack_pending")
         withContext(Dispatchers.IO) {
             requireOwner(session)
@@ -525,7 +528,7 @@ class SubscriptionPurchaseController @Inject constructor(
 
     private suspend fun reconcile(session: Session, order: SubscriptionOrder) {
         publish(session, if (order.fulfilled) SubscriptionPurchaseStage.Success else SubscriptionPurchaseStage.AwaitingFulfillment,
-            order.productId, fulfilledOrderId = order.orderId.takeIf { order.fulfilled })
+            order.productId, fulfilledOrderId = order.orderId.takeIf { order.fulfilled }, fulfilledReturnVisitId=order.analyticsReturnVisitId)
         val result = manager.queryPurchases(BillingProductType.SUBS, emitRecoveryEvents = false)
         check(result.isSuccess)
         val purchase = result.data.orEmpty().singleOrNull {
@@ -551,7 +554,7 @@ class SubscriptionPurchaseController @Inject constructor(
                 }
                 // Fulfillment and acknowledgement already succeeded; cleanup cannot undo either result.
                 if (acknowledged) runCatching { manager.markRecoveredPurchaseHandled(purchase.purchaseToken) }
-                publish(session, SubscriptionPurchaseStage.Success, order.productId, fulfilledOrderId = order.orderId)
+                publish(session, SubscriptionPurchaseStage.Success, order.productId, fulfilledOrderId = order.orderId, fulfilledReturnVisitId=order.analyticsReturnVisitId)
                 lease?.close(); lease = null
                 return
             }

@@ -875,6 +875,24 @@ private fun ImageToVideoHomeScreen(
     val subscriptionViewModel: SubscriptionViewModel = hiltViewModel()
     val subscriptionPayment by subscriptionViewModel.purchases.state.collectAsState()
     var templateSubscriptionInitialOrder by rememberSaveable { mutableStateOf<String?>(null) }
+    var subscriptionReturnVisit by rememberSaveable(startupSession.userId,startupSession.epoch) { mutableStateOf<SubscriptionReturnVisit?>(null) }
+    fun beginSubscriptionReturn(cardId:String?=null,cardType:String?=null,dramaId:String?=null,nextEpisodeId:String?=null,faceSwap:Boolean=false) {
+        subscriptionReturnVisit=SubscriptionReturnVisit(startupSession.userId,startupSession.epoch,subscriptionPayment.fulfilledOrderId,
+            cardId,cardType,dramaId,nextEpisodeId,profileEntrySource,faceSwap)
+    }
+    fun subscriptionVisitIsCurrent(visit:SubscriptionReturnVisit?):Boolean = visit!=null && subscriptionReturnVisit?.id==visit.id &&
+        !repository.sessionInvalidated.value && yumo.achat.app.analytics.SpreadsheetIdentity.get(localContext).walletRevision(visit.owner,visit.epoch)!=null
+    fun canReturnSubscription(visit:SubscriptionReturnVisit?,order:String):Boolean = subscriptionPayment.fulfilledOrderId==order &&
+        canCompleteSubscriptionReturn(visit,subscriptionPayment,subscriptionReturnVisit?.id) { _,_ -> subscriptionVisitIsCurrent(visit) }
+    fun finishSubscriptionReturn(visit:SubscriptionReturnVisit?,order:String?) {
+        if(visit==null || subscriptionReturnVisit?.id!=visit.id)return
+        if(order!=null && subscriptionPayment.fulfilledOrderId==order) {
+            reportSubscriptionSuccessReturn(analytics,visit,subscriptionPayment,returned=true,activeVisitId=subscriptionReturnVisit?.id) { owner,epoch ->
+                !repository.sessionInvalidated.value && yumo.achat.app.analytics.SpreadsheetIdentity.get(localContext).walletRevision(owner,epoch)!=null
+            }
+        }
+        subscriptionReturnVisit=null
+    }
     var refreshedSubscriptionOrder by rememberSaveable { mutableStateOf<String?>(null) }
     var subscriptionRefreshRevision by remember { mutableIntStateOf(0) }
     var topUpEntrySource by rememberSaveable { mutableStateOf("main") }
@@ -962,6 +980,7 @@ private fun ImageToVideoHomeScreen(
     // Completion is observed by the host so restoration also refreshes membership outside the paywall.
     LaunchedEffect(subscriptionPayment.fulfilledOrderId, startupSession.epoch, subscriptionRefreshRevision) {
         val order = subscriptionPayment.fulfilledOrderId ?: return@LaunchedEffect
+        val returnVisit=subscriptionReturnVisit
         if (refreshedSubscriptionOrder == order || subscriptionPayment.ownerUserId != startupSession.userId) return@LaunchedEffect
         val currencyRevisionAtStart=diamondBalanceRefreshSerial
         suspend fun ownsSession() = repository.savedSession()?.epoch == startupSession.epoch
@@ -970,9 +989,9 @@ private fun ImageToVideoHomeScreen(
         try {
             val membership = refreshVipMembership()
             if (membership != true) refreshComplete = false
-            if (membership == true && ownsSession() && showTemplateSubscription && order != templateSubscriptionInitialOrder) {
+            if (membership == true && ownsSession() && showTemplateSubscription && order != templateSubscriptionInitialOrder && canReturnSubscription(returnVisit,order)) {
                 showTemplateSubscription = false
-                if(destination == ImageToVideoDestination.UploadPhoto) selectedGenerationTemplate?.let { generationEvents.event(it.analyticsContext(),"face_swap_subscribe_success_back",mapOf("source" to "subscribe_success_back")) }
+                finishSubscriptionReturn(returnVisit,order)
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { refreshComplete = false }
@@ -994,8 +1013,9 @@ private fun ImageToVideoHomeScreen(
         if (ownsSession()) {
             if (refreshComplete) refreshedSubscriptionOrder = order
             if (destination == ImageToVideoDestination.Subscription &&
-                subscriptionPayment.stage == yumo.achat.core.billing.SubscriptionPurchaseStage.Success) {
+                subscriptionPayment.stage == yumo.achat.core.billing.SubscriptionPurchaseStage.Success && canReturnSubscription(returnVisit,order)) {
                 destination = subscriptionReturnDestination
+                finishSubscriptionReturn(returnVisit,order)
             }
         }
     }
@@ -1511,6 +1531,7 @@ private fun ImageToVideoHomeScreen(
 
     fun openTemplateSubscription(template: SelectedGenerationTemplate) {
         templateSubscriptionInitialOrder = subscriptionPayment.fulfilledOrderId
+        beginSubscriptionReturn(cardId=template.templateId,cardType=if(template.modality=="video") {if(template.vip) "video_vip" else "video_normal"} else null,faceSwap=template.modality=="video")
         subscriptionEntrySource = "face_swap_vip_limit"
         showTemplateSubscription = true
     }
@@ -1527,6 +1548,7 @@ private fun ImageToVideoHomeScreen(
         if (selectedNavigation==0 || selectedNavigation==4) {
             subscriptionReturnDestination=ImageToVideoDestination.Templates
             subscriptionEntrySource=if(selectedNavigation==4) "short" else "home"
+            beginSubscriptionReturn()
             destination=ImageToVideoDestination.Subscription
             return
         }
@@ -1540,6 +1562,7 @@ private fun ImageToVideoHomeScreen(
                     2 -> "top_up"
                     else -> "profile_vip"
                 }
+                beginSubscriptionReturn()
                 destination = ImageToVideoDestination.Subscription
             }
             null -> Unit
@@ -2133,7 +2156,8 @@ private fun ImageToVideoHomeScreen(
                 statusContent = { AttributionProfileRetry(authViewModel.attributionProfileRetryRequired, authViewModel::retryProfileRefresh) },
                 onSettings = { navigateFromBottomNavigation(3) },
                 onSubscription = ::navigateFromVipBadge, onBalance = ::navigateFromBalanceBadge,
-                onPreviewSubscription = { dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; subscriptionEntrySource="short_drama_preview";showTemplateSubscription=true },
+                onPreviewSubscription = { dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; subscriptionEntrySource="short_drama_preview";
+                    beginSubscriptionReturn(dramaId=dramaAnalytics.dramaId,nextEpisodeId=dramaAnalytics.episodeId);showTemplateSubscription=true },
                 onPreviewTopUp = { dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; navigateToBalanceRecharge();topUpEntrySource="short_drama_unlock" },
                 onPreviewWatch = { drama, episode, amount, sufficient ->
                     dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; dramaAnalytics.dramaId=drama; dramaAnalytics.episodeId=episode
@@ -2252,9 +2276,10 @@ private fun ImageToVideoHomeScreen(
             }
 
             ImageToVideoDestination.Subscription -> {
+                val returnVisit=subscriptionReturnVisit
                 SubscriptionRoute(repository = repository, trigger = subscriptionEntrySource, isVip = backendState.isVip,
-                    analyticsContext = generationCommerceContext(),
-                    onBack = { destination = subscriptionReturnDestination })
+                    analyticsContext = returnVisit?.context().orEmpty(),returnVisit=returnVisit,isCurrentVisit={subscriptionVisitIsCurrent(returnVisit)},
+                    onBack = { order -> destination = subscriptionReturnDestination;finishSubscriptionReturn(returnVisit,order) })
             }
 
             ImageToVideoDestination.ShortDramaPlayer -> {
@@ -2267,6 +2292,7 @@ private fun ImageToVideoHomeScreen(
                     onSubscription = {
                         subscriptionReturnDestination = ImageToVideoDestination.ShortDramaPlayer
                         subscriptionEntrySource = "short_drama_vip"
+                        beginSubscriptionReturn(dramaId=dramaAnalytics.dramaId,nextEpisodeId=dramaAnalytics.episodeId)
                         destination = ImageToVideoDestination.Subscription
                     },
                     onTopUp = { navigateToTopUpForInsufficientBalance(); topUpEntrySource = "short_drama_unlock" })
@@ -2477,8 +2503,10 @@ private fun ImageToVideoHomeScreen(
         }
         if (showTemplateSubscription) {
             androidx.compose.material3.Surface(modifier = Modifier.fillMaxSize(), color = Color.Transparent) {
+                val returnVisit=subscriptionReturnVisit
                 SubscriptionRoute(repository, subscriptionEntrySource, backendState.isVip,
-                    onBack = { showTemplateSubscription = false }, templateEntry = true, analyticsContext = generationCommerceContext())
+                    onBack = { order -> showTemplateSubscription = false;finishSubscriptionReturn(returnVisit,order) }, templateEntry = true,
+                    analyticsContext = returnVisit?.context().orEmpty(),returnVisit=returnVisit,isCurrentVisit={subscriptionVisitIsCurrent(returnVisit)})
             }
         }
         if (deleteDialogOpen) {

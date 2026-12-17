@@ -12,9 +12,9 @@ import yumo.achat.core.billing.SubscriptionPurchaseController
 internal class SubscriptionViewModel @Inject constructor(
     val purchases: SubscriptionPurchaseController,
 ) : ViewModel() {
-    fun buy(activity: Activity, productId: String, sku: String, period: String, trigger: String, isVip: Boolean?, triggerContext: Map<String, String>? = null) {
+    fun buy(activity: Activity, productId: String, sku: String, period: String, trigger: String, isVip: Boolean?, triggerContext: Map<String, String>? = null, analyticsReturnVisitId:String?=null) {
         val orderContext = triggerContext?.toMap()
-        viewModelScope.launch { purchases.buy(activity, productId, sku, period, trigger, isVip, orderContext) }
+        viewModelScope.launch { purchases.buy(activity, productId, sku, period, trigger, isVip, orderContext,analyticsReturnVisitId) }
     }
     fun restore() { purchases.onForeground() }
 }
