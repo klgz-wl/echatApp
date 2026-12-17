@@ -896,6 +896,7 @@ private fun ImageToVideoHomeScreen(
     var refreshedSubscriptionOrder by rememberSaveable { mutableStateOf<String?>(null) }
     var subscriptionRefreshRevision by remember { mutableIntStateOf(0) }
     var topUpEntrySource by rememberSaveable { mutableStateOf("main") }
+    var topUpOrderContext by rememberSaveable(startupSession.userId,startupSession.epoch) { mutableStateOf<HashMap<String,String>?>(null) }
     var topUpBusinessSource by rememberSaveable(startupSession.userId,startupSession.epoch) { mutableStateOf<String?>(null) }
     var selectedGenerationTemplate by remember { mutableStateOf<SelectedGenerationTemplate?>(null) }
     var showTemplateSubscription by remember { mutableStateOf(false) }
@@ -1462,7 +1463,7 @@ private fun ImageToVideoHomeScreen(
         }
         if(navigationIndex !in setOf(2,3) && previousNavigation in setOf(2,3)) profileEntrySource = null
         setPendingTopUpReturnRoute(topUpReturnTargetForManualEntry())
-        if (navigationIndex == 2) { topUpEntrySource = "main";topUpBusinessSource=null }
+        if (navigationIndex == 2) { topUpEntrySource = "main";topUpBusinessSource=null;topUpOrderContext=HashMap(orderTriggerContext("main")) }
 
         if (shouldRefreshTopUp(selectedNavigation, navigationIndex)) {
             topUpRefreshSerial += 1
@@ -1488,6 +1489,7 @@ private fun ImageToVideoHomeScreen(
         val route = routeFromBalanceBadgeClick()
         setPendingTopUpReturnRoute(balancePurchaseReturnTarget(selectedNavigation,destination))
         topUpEntrySource = if(selectedNavigation == 3) "profile_coin" else balanceTopUpEntrySource(selectedNavigation, destination)
+        topUpOrderContext=HashMap(orderTriggerContext(topUpEntrySource,details=selectedGenerationTemplate?.let {mapOf("card_id" to it.templateId)}.orEmpty()))
         topUpBusinessSource = if(destination==ImageToVideoDestination.UploadPhoto)generationRechargeBusinessSource(selectedGenerationTemplate?.modality) else null
         if (shouldRefreshTopUp(selectedNavigation, route.selectedNavigation)) {
             topUpRefreshSerial += 1
@@ -1572,6 +1574,7 @@ private fun ImageToVideoHomeScreen(
     fun navigateToTopUpForInsufficientBalance() {
         lastLiveSource = liveSource()
         topUpEntrySource = if(destination == ImageToVideoDestination.UploadPhoto) "face_swap_coin_insufficient" else insufficientBalanceTopUpEntrySource()
+        topUpOrderContext=HashMap(orderTriggerContext(topUpEntrySource,details=selectedGenerationTemplate?.let {mapOf("card_id" to it.templateId)}.orEmpty()))
         topUpBusinessSource = if(destination==ImageToVideoDestination.UploadPhoto)generationRechargeBusinessSource(selectedGenerationTemplate?.modality) else null
         setPendingTopUpReturnRoute(
             topUpReturnTargetForInsufficientBalance(
@@ -1591,6 +1594,13 @@ private fun ImageToVideoHomeScreen(
         templateEdgeHintRes = null
         selectedResultTask = null
         destination = ImageToVideoDestination.Templates
+    }
+
+    fun navigateToDramaTopUp(navigate:()->Unit) {
+        val frozen=dramaAnalytics.coinOrderTriggerContext()
+        navigate()
+        topUpEntrySource="short_drama_unlock"
+        topUpOrderContext=HashMap(frozen)
     }
 
     LaunchedEffect(selectedNavigation, backendState.isLoading) {
@@ -2158,7 +2168,7 @@ private fun ImageToVideoHomeScreen(
                 onSubscription = ::navigateFromVipBadge, onBalance = ::navigateFromBalanceBadge,
                 onPreviewSubscription = { dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; subscriptionEntrySource="short_drama_preview";
                     beginSubscriptionReturn(dramaId=dramaAnalytics.dramaId,nextEpisodeId=dramaAnalytics.episodeId);showTemplateSubscription=true },
-                onPreviewTopUp = { dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; navigateToBalanceRecharge();topUpEntrySource="short_drama_unlock" },
+                onPreviewTopUp = { dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; navigateToDramaTopUp(::navigateToBalanceRecharge) },
                 onPreviewWatch = { drama, episode, amount, sufficient ->
                     dramaAnalytics.source="home"; dramaAnalytics.entrySource="home_short_drama"; dramaAnalytics.dramaId=drama; dramaAnalytics.episodeId=episode
                     dramaNavigationSerial++; selectedDramaId=drama; selectedDramaEpisodeId=episode
@@ -2166,7 +2176,7 @@ private fun ImageToVideoHomeScreen(
                     dramaViewModel.openRequest(controller,"$dramaOwnerKey:$dramaNavigationSerial",drama,episode,
                         confirmedAmount=amount.takeIf { sufficient })
                     destination=ImageToVideoDestination.ShortDramaPlayer
-                    if(!sufficient) { navigateToTopUpForInsufficientBalance();topUpEntrySource="short_drama_unlock" }
+                    if(!sufficient) { navigateToDramaTopUp(::navigateToTopUpForInsufficientBalance) }
                 },
                 tracker = analytics, analyticsUserId = startupSession.userId,
                 onNavigation = ::navigateFromBottomNavigation, onUse = ::useTemplate,
@@ -2199,7 +2209,13 @@ private fun ImageToVideoHomeScreen(
                             showDramaHistory=true
                         },
                         onOpen={id,episode -> dramaAnalytics.dramaId=id;dramaAnalytics.episodeId=episode;dramaNavigationSerial++;selectedDramaId=id;selectedDramaEpisodeId=episode;destination=ImageToVideoDestination.ShortDramaPlayer},
-                        detailGateway=homeFeedGateway) }
+                        detailGateway=homeFeedGateway,
+                        onBannerSubscription={ dramaId ->
+                            subscriptionReturnDestination=ImageToVideoDestination.Templates
+                            subscriptionEntrySource="short"
+                            beginSubscriptionReturn(dramaId=dramaId)
+                            destination=ImageToVideoDestination.Subscription
+                        }) }
                 } else if (renderedNavigation != 0) {
                     TemplateBrowserScreen(
                         tracker = analytics, analyticsUserId = startupSession.userId, requestStartedAt = videoRequestStartedAt,
@@ -2260,7 +2276,7 @@ private fun ImageToVideoHomeScreen(
                         isReconciling = topUpPaymentController.reconciliationCount > 0,
                         onProductSelect = ::selectCoinPackage,
                         onPreparePayment = {
-                            (localContext as? Activity)?.let { topUpPaymentController.prepare(it, topUpEntrySource, orderTriggerContext(topUpEntrySource, details = generationCommerceContext()), topUpBusinessSource) }
+                            (localContext as? Activity)?.let { topUpPaymentController.prepare(it, topUpEntrySource, topUpOrderContext ?: orderTriggerContext(topUpEntrySource), topUpBusinessSource) }
                         },
                         onTopUpRetry = { topUpRefreshSerial += 1 },
                         onBalanceClick = ::navigateFromBalanceBadge,
@@ -2295,7 +2311,7 @@ private fun ImageToVideoHomeScreen(
                         beginSubscriptionReturn(dramaId=dramaAnalytics.dramaId,nextEpisodeId=dramaAnalytics.episodeId)
                         destination = ImageToVideoDestination.Subscription
                     },
-                    onTopUp = { navigateToTopUpForInsufficientBalance(); topUpEntrySource = "short_drama_unlock" })
+                    onTopUp = { navigateToDramaTopUp(::navigateToTopUpForInsufficientBalance) })
             }
 
             ImageToVideoDestination.UploadPhoto -> {

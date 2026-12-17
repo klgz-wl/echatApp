@@ -26,4 +26,27 @@ class OrderTriggerContextTest {
         assertEquals("episode-2", context["episode_id"])
         assertFalse(orderTriggerContext("main").containsKey("template_id"))
     }
+    @Test fun shortRechargeFreezesCurrentEpisodeInsteadOfInitialOrLaterNavigation() {
+        val analytics=DramaAnalytics(yumo.achat.core.analytics.NoOpEventTracker){"user"}
+        analytics.dramaId="current-drama";analytics.episodeId="initial-episode"
+        analytics.episodeId="current-episode" // Accepted player/preview CTA has selected or advanced.
+        val frozen=analytics.coinOrderTriggerContext()
+        analytics.dramaId="another-drama";analytics.episodeId="later-episode"
+        assertEquals("current-drama",frozen["drama_id"])
+        assertEquals("current-episode",frozen["episode_id"])
+        assertEquals("short_drama",frozen["module_name"])
+        assertEquals("purchase",frozen["page_name"])
+        assertEquals("buy_coin_pack",frozen["button_name"])
+        val ordinary=orderTriggerContext("profile_coin")
+        assertFalse(ordinary.containsKey("drama_id"));assertFalse(ordinary.containsKey("episode_id"))
+    }
+    @Test fun bannerSubscriptionKeepsKnownDramaWhileHeaderHasNoSelectedEntity() {
+        val banner=SubscriptionReturnVisit("user","epoch",null,dramaId="banner-drama")
+        val context=orderTriggerContext("short",subscription=true,details=banner.context())
+        assertEquals("banner-drama",context["drama_id"])
+        assertFalse(context.containsKey("episode_id"));assertFalse(context.containsKey("template_id"))
+        val header=SubscriptionReturnVisit("user","epoch",null)
+        assertFalse(orderTriggerContext("short",subscription=true,details=header.context()).containsKey("drama_id"))
+    }
+
 }

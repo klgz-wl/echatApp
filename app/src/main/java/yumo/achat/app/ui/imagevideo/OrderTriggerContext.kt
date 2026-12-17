@@ -37,3 +37,11 @@ internal fun orderTriggerContext(
         details["next_episode_id"]?.toString()?.takeIf { it.isNotBlank() }?.let { put("episode_id", it) }
     }
 }
+
+/** Called at an accepted player/preview recharge action, before leaving its current episode. */
+internal fun DramaAnalytics.coinOrderTriggerContext(): Map<String, String> = orderTriggerContext(
+    "short_drama_unlock", details = buildMap {
+        dramaId?.let { put("drama_id",it) }
+        episodeId?.let { put("episode_id",it) }
+    },
+)

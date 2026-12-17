@@ -130,7 +130,7 @@ internal fun HistoryCard(entry:DramaHistoryEntry,modifier:Modifier,onClick:()->U
 }
 
 @Composable
-internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGateway,onOpen:(String,String?)->Unit,onSubscription:()->Unit,isVip:Boolean?, exposureGate:DramaExposureGate = remember { DramaExposureGate() },onReady:(Boolean)->Unit = {}) {
+internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGateway,onOpen:(String,String?)->Unit,onSubscription:(String)->Unit,isVip:Boolean?, exposureGate:DramaExposureGate = remember { DramaExposureGate() },onReady:(Boolean)->Unit = {}) {
     val analytics = LocalDramaAnalytics.current
     val scope=rememberCoroutineScope()
     val posters=remember(gateway,details){DramaBannerLoader(scope,details::shortDramaDetail)}
@@ -232,7 +232,7 @@ internal fun DramaBanner(gateway:ShortDramaDiscoveryGateway,details:HomeFeedGate
                     .clickable(role=Role.Button){
                         analytics.entrySource="short_banner";analytics.source="short_home_banner";analytics.dramaId=ad.dramaId;analytics.episodeId=null
                         analytics.event("short_drama_banner_click",dramaBannerProperties(ad, virtualIndex % ads.size + 1) + mapOf("entry_source" to "short_banner", "action" to if(isVip==true)"play" else "subscribe"))
-                        if(isVip==true)onOpen(ad.dramaId,null) else onSubscription()
+                        if(isVip==true)onOpen(ad.dramaId,null) else onSubscription(ad.dramaId)
                     }
                     .padding(horizontal=16.dp,vertical=15.dp),contentAlignment=Alignment.Center) {
                     Text(stringResource(if(isVip==true)R.string.drama_banner_play_now else R.string.drama_banner_upgrade),color=Color.White,fontSize=14.sp,fontWeight=FontWeight.ExtraBold,textAlign=TextAlign.Center)

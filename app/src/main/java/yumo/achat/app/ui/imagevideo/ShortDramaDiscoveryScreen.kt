@@ -58,7 +58,8 @@ private fun <T> rememberDramaPage(owner: Any, key: String, identity: (T)->String
 @Composable
 internal fun ShortDramaDiscoveryScreen(gateway: ShortDramaDiscoveryGateway, balance: Int, isVip: Boolean?,
     onSettings: ()->Unit, onSubscription: ()->Unit, onBalance: ()->Unit, onNavigation: (Int)->Unit,
-    onHistory: ()->Unit, onOpen: (String,String?)->Unit, detailGateway: HomeFeedGateway) {
+    onHistory: ()->Unit, onOpen: (String,String?)->Unit, detailGateway: HomeFeedGateway,
+    onBannerSubscription:(String)->Unit = {onSubscription()}) {
     val analytics = LocalDramaAnalytics.current
     var destination by rememberSaveable { mutableStateOf("home") }
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -104,7 +105,7 @@ internal fun ShortDramaDiscoveryScreen(gateway: ShortDramaDiscoveryGateway, bala
             val listState=if(destination=="all")allListState else rememberLazyListState()
             LazyColumn(Modifier.fillMaxSize().testTag("drama-discovery-list"),state=listState,contentPadding=PaddingValues(horizontal=20.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
             if(destination=="home") {
-                item { DramaBanner(gateway,detailGateway,onOpen,onSubscription,isVip,exposureGate,onReady={bannerReady=it}) }
+                item { DramaBanner(gateway,detailGateway,onOpen,onBannerSubscription,isVip,exposureGate,onReady={bannerReady=it}) }
                 item { DramaSectionHeader(stringResource(R.string.drama_continue),{ onHistory() }) }
                 if(history.loading || history.failed || history.items.isEmpty()) item { DramaPageStatus(history) }
                 if(history.items.isNotEmpty()) item {
