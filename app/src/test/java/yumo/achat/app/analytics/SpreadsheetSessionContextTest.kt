@@ -65,4 +65,17 @@ class SpreadsheetSessionContextTest {
         state.updateVip(user.userId,user.epoch,true,state.vipRevision(user.userId,user.epoch))
         assertEquals(0L,state.parameters()["user_coin"]);assertEquals(true,state.parameters()["is_vip"])
     }
+    @Test fun walletInvalidationFromOldEpochCannotClearReplacementSession() {
+        val state=SpreadsheetSessionContext("old");val old=session("user",false)
+        state.updateSession(old)
+        val next=old.copy(epoch="next");state.updateSession(next);state.updateWallet("user",next.epoch,50)
+        val version=state.walletRevision("user",next.epoch)
+        state.invalidateWallet("user",old.epoch)
+        assertEquals(50L,state.knownWallet("user",next.epoch));assertEquals(version,state.walletRevision("user",next.epoch))
+        state.invalidateWallet("user",next.epoch)
+        assertNull(state.knownWallet("user",next.epoch))
+        state.updateWallet("user",next.epoch,100,version)
+        assertNull(state.knownWallet("user",next.epoch))
+    }
+
 }

@@ -52,4 +52,16 @@ class DramaAnalyticsTest {
         assertNull(dramaEpisodeRightType(episode(amount = null)))
         assertTrue(dramaEpisodeRights(episode(amount = null)).isEmpty())
     }
+    @Test fun walletDelegatesKeepKnownZeroAndNeverReviveUnknownFromCaller() {
+        var wallet:Long?=0;var invalidations=0;var reads=0;var owns=true
+        val analytics=DramaAnalytics(tracker){"owner"}.withWallet({reads++;wallet},{wallet=null;invalidations++}).withOwner {owns}
+        assertEquals(0L,analytics.walletBalance(100,false))
+        analytics.walletRejected();assertEquals(1,invalidations)
+        assertNull(analytics.walletBalance(100,true))
+        wallet=75;assertEquals(75L,analytics.walletBalance(0,true))
+        owns=false;val before=reads
+        assertNull(analytics.walletBalance(100,true));analytics.walletRejected()
+        assertEquals(before,reads);assertEquals(1,invalidations);assertEquals(75L,wallet)
+    }
+
 }

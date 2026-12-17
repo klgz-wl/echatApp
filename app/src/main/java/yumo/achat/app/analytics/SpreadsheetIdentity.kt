@@ -21,7 +21,7 @@ internal class SpreadsheetIdentity private constructor(context: Context) {
     fun knownWallet(owner:String,epoch:String):Long? = current.knownWallet(owner,epoch)
     fun updateVip(owner: String, epoch: String, value: Boolean?, revision:Long?=null) = current.updateVip(owner, epoch, value, revision)
     fun updateWallet(owner: String, epoch: String, value: Long?, revision:Long?=null) = current.updateWallet(owner, epoch, value, revision)
-    fun invalidateWallet(owner: String) = current.invalidateWallet(owner)
+    fun invalidateWallet(owner: String, epoch:String?=null) = current.invalidateWallet(owner,epoch)
     fun invalidateVip(owner: String) = current.invalidateVip(owner)
     fun parameters():Map<String,Any> = current.parameters() + (region?.let { mapOf("region" to it) } ?: emptyMap())
     private val activationStore=AchatSessionStore(contextApp)
@@ -62,7 +62,7 @@ internal class SpreadsheetSessionContext(private val userType:String) {
     @Synchronized fun walletRevision(owner:String,epoch:String):Long? = walletVersion.takeIf {session?.userId==owner && session?.epoch==epoch}
     @Synchronized fun updateVip(owner:String,epoch:String,value:Boolean?,revision:Long?=null) { if(session?.userId==owner && session?.epoch==epoch && (revision==null || revision==vipVersion))vip=value }
     @Synchronized fun updateWallet(owner:String,epoch:String,value:Long?,revision:Long?=null) { if(session?.userId==owner && session?.epoch==epoch && (revision==null || revision==walletVersion))wallet=value?.takeIf {it>=0} }
-    @Synchronized fun invalidateWallet(owner:String) { if(session?.userId==owner){wallet=null;walletVersion++} }
+    @Synchronized fun invalidateWallet(owner:String,epoch:String?=null) { if(session?.userId==owner && (epoch==null || session?.epoch==epoch)){wallet=null;walletVersion++} }
     @Synchronized fun invalidateVip(owner:String) { if(session?.userId==owner){vip=null;vipVersion++} }
     @Synchronized fun updateAttribution(owner:String,status:String,campaign:String?=null,side:String?=null) {
         if(session?.userId!=owner || status !in setOf("success","skip","fail"))return

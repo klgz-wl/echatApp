@@ -18,6 +18,8 @@ internal class DramaAnalytics private constructor(
         var dramaId: String? = null
         var episodeId: String? = null
         var source: String? = null
+        var wallet: (() -> Long?)? = null
+        var invalidateWallet: (() -> Unit)? = null
     }
     var entrySource: String
         get() = context.entrySource
@@ -34,6 +36,19 @@ internal class DramaAnalytics private constructor(
         set(value) { context.source = value?.takeIf { it in SOURCES } }
 
     fun withOwner(check: () -> Boolean): DramaAnalytics = DramaAnalytics(tracker, userId, { isOwner() && check() }, context)
+
+    fun withWallet(knownWallet: () -> Long?, invalidateWallet: () -> Unit): DramaAnalytics = apply {
+        context.wallet = knownWallet
+        context.invalidateWallet = invalidateWallet
+    }
+    fun walletBalance(fallback: Int, known: Boolean): Long? = try {
+        if (!isOwner()) null else context.wallet?.let { it()?.takeIf { value -> value >= 0 } }
+            ?: if (context.wallet == null && known && fallback >= 0) fallback.toLong() else null
+    } catch (_: Exception) { null }
+    fun walletRejected() {
+        try { if (isOwner()) context.invalidateWallet?.invoke() }
+        catch (_: Exception) { /* Refresh observation cannot change rejection handling. */ }
+    }
 
     fun event(name: String, properties: Map<String, Any> = emptyMap(), onceKey: String? = null) {
         try {

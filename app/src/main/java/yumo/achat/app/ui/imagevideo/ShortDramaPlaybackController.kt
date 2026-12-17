@@ -140,7 +140,9 @@ class ShortDramaPlaybackController(
         val e=episode ?: return false
         val amount=e.amount?.takeIf {it>0} ?: return false
         if(accessAction(e.accessReason)==DramaPlaybackAction.VipRequired)return false
-        if(analyticsBalanceKnown)analytics.event("short_next_ep_check_coin",contentProperties()+dramaEpisodeRights(e)+mapOf("next_episode_id" to e.episodeId,"need_coin" to amount,"user_coin" to balance,"coin_balance_status" to if(balance>=amount && action!=DramaPlaybackAction.TopUpRequired)"sufficient" else "insufficient"))
+        analytics.walletBalance(balance,analyticsBalanceKnown)?.let { measured ->
+            analytics.event("short_next_ep_check_coin",contentProperties()+dramaEpisodeRights(e)+mapOf("next_episode_id" to e.episodeId,"need_coin" to amount,"user_coin" to measured,"coin_balance_status" to if(measured>=amount)"sufficient" else "insufficient"))
+        }
         if(balance<amount || action==DramaPlaybackAction.TopUpRequired) {
             rechargeEpisode=RechargeEpisode(requireNotNull(dramaId),e.episodeId,amount)
             action=DramaPlaybackAction.TopUpRequired
@@ -292,8 +294,9 @@ class ShortDramaPlaybackController(
         catch(e:CancellationException){throw e}
         catch(e:Exception){
             val reason=dramaOutcomeReason(e)
-            val reliable=e is HomeFeedServiceException&&(e.statusCode==0||(e.statusCode in 400..499&&e.statusCode !in setOf(408,429)))
+            val reliable=e is HomeFeedServiceException&&(e.statusCode==0||e.statusCode in 200..299||(e.statusCode in 400..499&&e.statusCode !in setOf(408,429)))
             val denied=reason in setOf("price_changed","became_free","insufficient","conflict")||(e is HomeFeedServiceException&&e.code in setOf("VIP_REQUIRED","VIP_EXPIRED","EPISODE_UNAVAILABLE","NOT_FOUND","CONTENT_UNAVAILABLE"))
+            if(version==generation && !closed && reliable && reason=="insufficient")analytics.walletRejected()
             outcome(if(reliable&&denied)"rejected"else"unknown",reason)
             if(e !is HomeFeedServiceException)throw e
             ensureCurrent(version)

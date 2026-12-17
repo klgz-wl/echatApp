@@ -815,7 +815,16 @@ private fun ImageToVideoHomeScreen(
     var liveSheetOrderKey by remember { mutableStateOf<String?>(null) }
     var liveSheetRefresh by remember { mutableIntStateOf(0) }
     val dramaOwnerKey = "${startupSession.userId}:${startupSession.epoch}:$homeGateRevision"
-    fun createDramaAnalytics() = DramaAnalytics(analytics) { startupSession.userId }.withOwner {
+    fun createDramaAnalytics() = DramaAnalytics(analytics) { startupSession.userId }.withWallet(
+        knownWallet = { yumo.achat.app.analytics.SpreadsheetIdentity.get(localContext).knownWallet(startupSession.userId,startupSession.epoch) },
+        invalidateWallet = {
+            val identity=yumo.achat.app.analytics.SpreadsheetIdentity.get(localContext)
+            if(identity.walletRevision(startupSession.userId,startupSession.epoch)!=null) {
+                identity.invalidateWallet(startupSession.userId,startupSession.epoch)
+                dramaViewModel.walletInvalidated(dramaOwnerKey)
+            }
+        },
+    ).withOwner {
         !repository.sessionInvalidated.value && (attributionRuntime == null || attributionRuntime.currentSessionEpoch() == startupSession.epoch)
     }
     val dramaAnalytics = rememberSaveable(dramaOwnerKey, saver = androidx.compose.runtime.saveable.listSaver(

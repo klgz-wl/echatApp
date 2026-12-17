@@ -90,3 +90,6 @@ description: Implement and verify the approved spreadsheet product analytics con
 
 ## Payment cancellation ordering (2026-12-17)
 - After confirmed official user cancellation, a plain backend pending lookup of the locally released same checkout must not append a weaker pending result. This is analytics-only: keep reconciliation, original identity and later paid/fulfilled success. New store-pending/purchased or backend paid-unfulfilled evidence remains reportable pending; unknown return is not cancel. Prior sent history is never rewritten.
+
+## Drama rejected-wallet consistency (2026-12-17)
+- After a definitive original coin-unlock insufficiency, clear current wallet facts before reporting failure and refresh under original owner/auth epoch. A short_next_ep_check_coin result must compare its same reliable user_coin/need_coin; an existing recharge gate is not another wallet measurement. Unknown wallet is omitted/suppressed under the confirmed rule, with no changes to actual purchase or recharge behavior.

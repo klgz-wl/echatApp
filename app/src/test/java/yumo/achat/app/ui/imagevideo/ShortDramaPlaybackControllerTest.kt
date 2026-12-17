@@ -654,4 +654,79 @@ class ShortDramaPlaybackControllerTest {
             c.close()
         }finally{scope.cancel()}
     }
+    @Test fun rejectedWalletBecomesUnknownUntilFreshFactsAndNeverUsesOldDisplayBalance() {
+        for(status in listOf(0,200,402)) {
+            val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+            try {
+                val state=yumo.achat.app.analytics.SpreadsheetSessionContext("old")
+                val session=AuthSession("user","token","refresh","session",false)
+                state.updateSession(session);state.updateWallet("user",session.epoch,100)
+                val oldQuery=state.walletRevision("user",session.epoch)
+                var invalidations=0
+                val events=OutcomeEvents()
+                val analytics=DramaAnalytics(events){"user"}.withWallet(
+                    {state.knownWallet("user",session.epoch)},
+                    {state.invalidateWallet("user",session.epoch);invalidations++},
+                ).withOwner {true}
+                val gateway=Gateway().apply {unlocked=false;failure="INSUFFICIENT_BALANCE";failureStatus=status}
+                val c=ShortDramaPlaybackController(gateway,scope,Store()).apply {this.analytics=analytics}
+                c.start("d");assertFalse(c.watchPaidEpisode(100))
+                assertEquals(1,invalidations);assertNull(state.knownWallet("user",session.epoch))
+                assertEquals(1,events.values.count {it.first=="short_ep_unlock_fail"})
+                state.updateWallet("user",session.epoch,100,oldQuery)
+                assertNull(state.knownWallet("user",session.epoch))
+                assertTrue(c.watchPaidEpisode(100))
+                assertEquals(1,events.values.count {it.first=="short_next_ep_check_coin"})
+                state.updateWallet("user",session.epoch,0,state.walletRevision("user",session.epoch))
+                assertTrue(c.watchPaidEpisode(100))
+                val zero=events.values.last {it.first=="short_next_ep_check_coin"}.second
+                assertEquals(0L,zero["user_coin"]);assertEquals("insufficient",zero["coin_balance_status"])
+                state.updateWallet("user",session.epoch,100,state.walletRevision("user",session.epoch))
+                assertTrue(c.watchPaidEpisode(0)) // Existing TopUp routing is unchanged; statistics use fresh facts.
+                val funded=events.values.last {it.first=="short_next_ep_check_coin"}.second
+                assertEquals(100L,funded["user_coin"]);assertEquals("sufficient",funded["coin_balance_status"])
+                assertEquals(1,gateway.keys.size);assertEquals(0,gateway.plays)
+                gateway.failure=null;c.rechargeSucceeded()
+                assertEquals(listOf("key1","key1"),gateway.keys);assertEquals(1,gateway.plays)
+                c.close()
+            }finally{scope.cancel()}
+        }
+    }
+    @Test fun unknownUnlockErrorsDoNotInvalidateWalletOrInventAnInsufficientResult() {
+        for(status in listOf(408,429,503)) {
+            val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+            try {
+                var invalidations=0
+                val events=OutcomeEvents();val gateway=Gateway().apply {unlocked=false;failure="INSUFFICIENT_BALANCE";failureStatus=status}
+                val c=ShortDramaPlaybackController(gateway,scope,Store()).apply {
+                    analytics=DramaAnalytics(events){"user"}.withWallet({100L},{invalidations++})
+                }
+                c.start("d");c.watchPaidEpisode(100);c.watchPaidEpisode(100)
+                assertEquals(0,invalidations)
+                assertTrue(events.values.none {it.first=="short_ep_unlock_fail"})
+                assertTrue(events.values.filter {it.first=="short_next_ep_check_coin"}.all {it.second["user_coin"]==100L && it.second["coin_balance_status"]=="sufficient"})
+                c.close()
+            }finally{scope.cancel()}
+        }
+    }
+    @Test fun delayedRejectedUnlockCannotInvalidateAfterOwnerReplacementOrClose() {
+        for(close in listOf(false,true)) {
+            val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+            try {
+                var owns=true;var wallet:Long?=100;var invalidations=0
+                val events=OutcomeEvents();val held=CompletableDeferred<Unit>()
+                val gateway=Gateway().apply {unlocked=false;failure="INSUFFICIENT_BALANCE";unlockHeld=held}
+                val c=ShortDramaPlaybackController(gateway,scope,Store()).apply {
+                    analytics=DramaAnalytics(events){"user"}.withWallet({wallet},{wallet=null;invalidations++}).withOwner {owns}
+                }
+                c.start("d");c.watchPaidEpisode(100)
+                if(close)c.close() else owns=false
+                wallet=200;held.complete(Unit)
+                assertEquals(200L,wallet);assertEquals(0,invalidations)
+                assertTrue(events.values.none {it.first=="short_ep_unlock_fail"})
+                c.close()
+            }finally{scope.cancel()}
+        }
+    }
+
 }

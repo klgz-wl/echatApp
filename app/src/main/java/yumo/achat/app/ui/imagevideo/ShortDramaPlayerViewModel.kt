@@ -79,6 +79,7 @@ internal class ShortDramaPlayerViewModel(application: Application) : AndroidView
         if (visible) visibleSurfaces += token else visibleSurfaces -= token
         controller.setVisible(visibleSurfaces.isNotEmpty())
     }
+    fun walletInvalidated(ownerKey: String) { if (owner == ownerKey) walletRevision++ }
     fun rechargeSucceeded() { current?.rechargeSucceeded() }
     fun releaseOwner(ownerKey: String) { if (owner == ownerKey) release() }
     fun release() { unlockWatcher?.cancel(); unlockWatcher = null; current?.close(); current = null; visibleSurfaces.clear(); consumedRequest=null; owner = null; drama = null }
