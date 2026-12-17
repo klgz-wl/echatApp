@@ -257,4 +257,21 @@ class LiveRoomAnalyticsTest {
    }finally{scope.cancel()}
   }
  }
+ @Test fun confirmedPrivateDebitInvalidatesWalletBeforeNativeEntryAndDoesNotRepeatOnSessionRefresh()=runBlocking {
+  val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+  try {
+   val events=Events();var wallet:Long?=3600;var changes=0
+   val analytics=LiveAnalytics(events,{"user"},knownWallet={wallet})
+   val room=LiveRoomController(Api(),scope,MemoryLiveOperationStore(),"persona","Name",null,elapsedMillis={100},analytics=analytics,walletChanged={wallet=null;changes++})
+   enterPrivate(room,3600)
+   assertEquals(1,changes);assertNull(wallet)
+   room.rendered()
+   assertFalse(events.values.last{it.first=="live_room_view"}.second.containsKey("user_coin"))
+   wallet=3525
+   analytics.event("live_private_gift_click",mapOf("user_coin" to 3600L,"gift_id" to "gift"))
+   assertEquals(3525L,events.values.last().second["user_coin"])
+   room.retry();room.retry();assertEquals(1,changes)
+   room.close()
+  }finally{scope.cancel()}
+ }
 }

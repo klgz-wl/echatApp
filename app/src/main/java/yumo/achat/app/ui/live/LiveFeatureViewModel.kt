@@ -20,6 +20,8 @@ internal class LiveFeatureViewModel(application:Application):AndroidViewModel(ap
     var room by mutableStateOf<LiveRoomController?>(null);private set
     var selectedPersona by mutableStateOf<LivePersona?>(null);private set
     var reloadRevision by mutableLongStateOf(0);private set
+    var walletRevision by mutableLongStateOf(0);private set
+    private var walletUser:String?=null
     private var owner:String?=null
     private var gateway:LiveGateway?=null
     private var store:LiveOperationStore?=null
@@ -36,7 +38,7 @@ internal class LiveFeatureViewModel(application:Application):AndroidViewModel(ap
     private var failedOperation="initial"
     fun bind(ownerKey:String,userId:String,api:LiveGateway,notifications:LiveNotificationGateway?=null,analytics:LiveAnalytics=LiveAnalytics.None) {
         if(owner==ownerKey)return
-        release();owner=ownerKey;gateway=api;this.notifications=notifications;this.analytics=analytics.withOwner { owner == ownerKey }
+        release();owner=ownerKey;walletUser=userId;gateway=api;this.notifications=notifications;this.analytics=analytics.withOwner { owner == ownerKey }
         store=PreferencesLiveOperationStore(getApplication(),"${BuildConfig.APPLICATION_ID}|${BuildConfig.ACHAT_API_BASE_URL}|$userId")
         val ledger=store!!
         val boundAnalytics=this.analytics
@@ -73,7 +75,14 @@ internal class LiveFeatureViewModel(application:Application):AndroidViewModel(ap
         selectedPersona=persona
         val directory=File(getApplication<Application>().cacheDir,"live/${java.util.UUID.randomUUID()}")
         val preparer=LiveMediaPreparer(directory)
-        val next=LiveRoomController(api,viewModelScope,ledger,persona.id,persona.name,persona.avatarUrl,mediaPreparer=preparer,notificationGateway=notifications,streamUrl=BuildConfig.CORE_STREAM_URL,analytics=analytics,source=source)
+        val walletOwner=owner
+        val walletAccount=walletUser
+        val next=LiveRoomController(api,viewModelScope,ledger,persona.id,persona.name,persona.avatarUrl,mediaPreparer=preparer,notificationGateway=notifications,streamUrl=BuildConfig.CORE_STREAM_URL,analytics=analytics,source=source,walletChanged={
+            if(owner==walletOwner && walletAccount!=null){
+                runCatching {yumo.achat.app.analytics.SpreadsheetIdentity.get(getApplication()).invalidateWallet(walletAccount)}
+                walletRevision++
+            }
+        })
         room=next
         viewModelScope.launch { recoveryJob?.join();if(room===next) next.enter() }
     }

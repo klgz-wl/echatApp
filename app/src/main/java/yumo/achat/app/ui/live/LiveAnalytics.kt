@@ -10,9 +10,10 @@ internal class LiveAnalytics(
     private val tracker: EventTracker,
     private val userId: () -> String?,
     private val isOwner: () -> Boolean = { true },
+    private val knownWallet: (() -> Long?)? = null,
 ) {
     /** Add a retained feature/account owner fence without substituting its original identity. */
-    fun withOwner(check: () -> Boolean): LiveAnalytics = LiveAnalytics(tracker, userId) { isOwner() && check() }
+    fun withOwner(check: () -> Boolean): LiveAnalytics = LiveAnalytics(tracker, userId, { isOwner() && check() }, knownWallet)
 
     /** Product proxy receipt: an accepted report click means received, without a separate backend request. */
     fun reportClicked(properties: Map<String, Any>) {
@@ -26,7 +27,16 @@ internal class LiveAnalytics(
     fun eventAccepted(name: String, properties: Map<String, Any> = emptyMap(), onceKey: String? = null): Boolean {
         try {
             if (!isOwner() || name !in EVENTS) return false
-            val safe = properties.filter { (key, value) ->
+            val wallet=knownWallet?.invoke()?.takeIf {it>=0}
+            if(knownWallet!=null && name=="live_balance_check" && wallet==null)return false
+            val observed=if(knownWallet==null)properties else buildMap<String,Any> {
+                putAll(properties-"user_coin")
+                wallet?.let {put("user_coin",it)}
+                if(name=="live_balance_check" && wallet!=null)(properties["need_coin"] as? Number)?.toLong()?.let {
+                    put("coin_balance_status",if(wallet>=it)"sufficient" else "insufficient")
+                }
+            }
+            val safe = observed.filter { (key, value) ->
                 (key in FIELDS || key in setOf("balance_before", "charged_amount", "debit_confirmed", "request_id", "charge_id", "cost_coin", "consume_id", "live_session_id", "visit_id")) && when (value) {
                     is String -> value.isNotBlank() && !value.contains(Regex("(?i)https?://|bearer\\s|eyJ[a-zA-Z0-9_-]+\\.")) && when (key) {
                         "request_id" -> value.matches(Regex("[0-9a-f]{64}"))

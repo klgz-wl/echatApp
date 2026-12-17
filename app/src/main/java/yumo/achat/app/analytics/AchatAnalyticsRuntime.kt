@@ -326,7 +326,7 @@ internal class AppAnalyticsHub(
         if (!yumo.achat.core.analytics.SpreadsheetEventCatalog.accepts(name)) return
         val frozenUser = userId ?: activeUserId
         if (frozenUser != null) runCatching {
-            if (name in setOf("live_gift_send_success", "live_private_room_enter", "face_swap_gen_submit", "short_ep_unlock_success") ||
+            if (name in setOf("live_gift_send_success", "face_swap_gen_submit", "short_ep_unlock_success") ||
                 (name == "coin_pay_result" && parameters["pay_result"] == "success")) invalidateUserFact(frozenUser, false)
             if (name == "subscribe_pay_result" && parameters["pay_result"] == "success") invalidateUserFact(frozenUser, true)
         }

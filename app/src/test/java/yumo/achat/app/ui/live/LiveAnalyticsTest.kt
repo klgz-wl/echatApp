@@ -68,6 +68,19 @@ class LiveAnalyticsTest {
         }
         LiveAnalytics(throwing,{"owner"}).reportClicked(mapOf("room_id" to "room"));assertEquals(1,attempts)
     }
+    @Test fun `current wallet overrides old explicit balances and unknown never revives cached value`() {
+        val recorder=Recorder();var wallet:Long?=3525
+        val analytics=LiveAnalytics(recorder,{"owner"},knownWallet={wallet})
+        analytics.event("live_private_gift_click",mapOf("gift_id" to "gift","user_coin" to 3600L))
+        assertEquals(3525L,recorder.properties["user_coin"])
+        wallet=null
+        analytics.event("live_private_gift_click",mapOf("gift_id" to "gift","user_coin" to 3600L))
+        assertFalse(recorder.properties.containsKey("user_coin"))
+        assertFalse(analytics.eventAccepted("live_balance_check",mapOf("need_coin" to 1L,"user_coin" to 3600L,"coin_balance_status" to "sufficient")))
+        wallet=0
+        analytics.withOwner{true}.event("live_balance_check",mapOf("need_coin" to 1L,"user_coin" to 3600L,"coin_balance_status" to "sufficient"))
+        assertEquals(0L,recorder.properties["user_coin"]);assertEquals("insufficient",recorder.properties["coin_balance_status"])
+    }
     private class Recorder: EventTracker {
         var properties = emptyMap<String, Any>(); var user: String? = null; var product = false
         override fun track(name: String, parameters: Map<String, Any>, userId: String?, onceKey: String?) = Unit

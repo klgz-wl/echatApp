@@ -798,7 +798,7 @@ private fun ImageToVideoHomeScreen(
     val liveAnalytics = remember(startupSession.userId, startupSession.epoch) {
         LiveAnalytics(analytics, { startupSession.userId }, {
             !repository.sessionInvalidated.value && (attributionRuntime == null || attributionRuntime.currentSessionEpoch() == startupSession.epoch)
-        })
+        }, knownWallet = { yumo.achat.app.analytics.SpreadsheetIdentity.get(localContext).knownWallet(startupSession.userId,startupSession.epoch) })
     }
     var dramaHistorySource by rememberSaveable(startupSession.userId, startupSession.epoch) { mutableStateOf("short") }
     var showDramaHistory by rememberSaveable(startupSession.userId, startupSession.epoch, homeGateRevision) { mutableStateOf(false) }
@@ -1201,6 +1201,10 @@ private fun ImageToVideoHomeScreen(
                 if(ownsTaskSession() && shouldApplyCurrencySnapshot(requestSerial,diamondBalanceRefreshSerial))applyCalculatedWallet()
             }
         }
+    }
+
+    LaunchedEffect(liveViewModel.walletRevision) {
+        if(liveViewModel.walletRevision>0){walletFallback.externalChange();refreshDiamondBalance()}
     }
 
     LaunchedEffect(dramaViewModel.walletRevision) {

@@ -18,6 +18,7 @@ internal class SpreadsheetIdentity private constructor(context: Context) {
     fun updateRegion(country: String?) { region = country?.trim()?.uppercase(java.util.Locale.ROOT)?.takeIf { it in java.util.Locale.getISOCountries() } }
     fun vipRevision(owner:String,epoch:String): Long? = current.vipRevision(owner,epoch)
     fun walletRevision(owner:String,epoch:String): Long? = current.walletRevision(owner,epoch)
+    fun knownWallet(owner:String,epoch:String):Long? = current.knownWallet(owner,epoch)
     fun updateVip(owner: String, epoch: String, value: Boolean?, revision:Long?=null) = current.updateVip(owner, epoch, value, revision)
     fun updateWallet(owner: String, epoch: String, value: Long?, revision:Long?=null) = current.updateWallet(owner, epoch, value, revision)
     fun invalidateWallet(owner: String) = current.invalidateWallet(owner)
@@ -56,6 +57,7 @@ internal class SpreadsheetSessionContext(private val userType:String) {
         if(session?.userId!=value?.userId || session?.epoch!=value?.epoch) { vip=null;wallet=null;vipVersion++;walletVersion++ }
         session=value
     }
+    @Synchronized fun knownWallet(owner:String,epoch:String):Long? = wallet.takeIf {session?.userId==owner && session?.epoch==epoch}
     @Synchronized fun vipRevision(owner:String,epoch:String):Long? = vipVersion.takeIf {session?.userId==owner && session?.epoch==epoch}
     @Synchronized fun walletRevision(owner:String,epoch:String):Long? = walletVersion.takeIf {session?.userId==owner && session?.epoch==epoch}
     @Synchronized fun updateVip(owner:String,epoch:String,value:Boolean?,revision:Long?=null) { if(session?.userId==owner && session?.epoch==epoch && (revision==null || revision==vipVersion))vip=value }

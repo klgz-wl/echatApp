@@ -32,7 +32,7 @@ internal data class LiveRoomState(
 )
 internal class LiveRoomController(
  private val gateway:LiveGateway,private val scope:CoroutineScope,private val store:LiveOperationStore,
- private val personaId:String,name:String,avatarUrl:String?,private val elapsedMillis:()->Long=SystemClock::elapsedRealtime,private val mediaPreparer:LiveMediaPreparer?=null,private val notificationGateway:LiveNotificationGateway?=null,private val streamUrl:String?=null,private val analytics:LiveAnalytics=LiveAnalytics.None,private val source:String="live",
+ private val personaId:String,name:String,avatarUrl:String?,private val elapsedMillis:()->Long=SystemClock::elapsedRealtime,private val mediaPreparer:LiveMediaPreparer?=null,private val notificationGateway:LiveNotificationGateway?=null,private val streamUrl:String?=null,private val analytics:LiveAnalytics=LiveAnalytics.None,private val source:String="live",private val walletChanged:()->Unit={},
 ) {
  var state by mutableStateOf(LiveRoomState(name=name,avatarUrl=avatarUrl));private set
  var needsLeaveRetry by mutableStateOf(false);private set
@@ -69,6 +69,8 @@ internal class LiveRoomController(
  private var rechargeContext:LiveRechargeContext?=null
  private var openedRechargeContext:LiveRechargeContext?=null
  private val rechargeReturns=mutableSetOf<String>()
+ private val walletChanges=mutableSetOf<String>()
+ private fun walletMutation(key:String){if(walletChanges.add(key))runCatching{walletChanged()}}
  private var cachedWalletBalance:Long?=null
  // Temporary product policy: latest known room cache, never a computed original ending balance.
  fun cacheWalletBalance(value:Long?){if(live&&value!=null&&value>=0)cachedWalletBalance=value}
@@ -439,6 +441,7 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
   sessionDeadline=liveDeadline(elapsedMillis(),data.getString("server_time"),data.getString("paid_until"));store.save("$opPrefix:session",id);state=state.copy(sessionId=id)}
  private fun recordPrivateAmount(data:JSONObject, original:JSONObject?=null, quote:JSONObject?=null,
   context:Map<String,Any> = analyticsProperties(), debitData:JSONObject?=null) {
+  walletMutation("private:${data.getString("id")}")
   amountFacts=recordLivePrivateAmount(store,opPrefix,data.getString("id"),analytics,context,
    original,quote,data.takeIf{original!=null},debitData)
  }
@@ -491,6 +494,7 @@ val q=quoteRaw?:return@runAction;require(serverNow()<liveTime(q.getString("expir
     val data=req("POST","/visual-live/visits/${path(state.visitId!!)}/gifts",body)
     LiveParsers.string(data,"charge_id");LiveParsers.string(data,"event_id")
     receiptAccepted=true
+    walletMutation("gift:${body.getString("idempotency_key")}")
     acceptedGiftEvents[data.getString("event_id")]=body.getString("gift_id") to data.getString("charge_id")
     val receiptKey="$opPrefix:gift-receipt:${body.getString("idempotency_key")}"
     if(store.read(receiptKey)==null)store.save(receiptKey,JSONObject(pending.toString()).put("response",data).put("analytics_context",JSONObject(eventContext)).toString())
