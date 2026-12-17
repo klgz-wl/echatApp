@@ -453,7 +453,7 @@ class ShortDramaPlaybackControllerTest {
             assertEquals("short_home_history",result["source"]);assertEquals(1,gateway.plays)
         } finally {scope.cancel()}
     }
-    @Test fun alreadyOwnedWithoutDebitContinuesPlaybackWithoutPaidUnlockTelemetry() {
+    @Test fun confirmedCoinUnlockWithoutOptionalDebitReportsSuccessAndContinuesPlayback() {
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
         try {
             val gateway=Gateway().apply { unlocked=false; unlockResult=DramaUnlockResult(true,"owned") }
@@ -461,8 +461,11 @@ class ShortDramaPlaybackControllerTest {
             val c=ShortDramaPlaybackController(gateway,scope,Store()).apply { analytics=DramaAnalytics(events){"user"} }
             c.startConfirmedUnlock("d","a",5)
             assertEquals(1,gateway.plays);assertEquals(1L,c.unlockSuccessSerial)
-            assertTrue(events.values.none {it.first in setOf("short_ep_unlock_success","app_drama_unlock","app_coin_consume")})
-            assertTrue(events.values.none {it.second.containsKey("cost_coin")})
+            val result=events.values.single {it.first=="short_ep_unlock_success"}.second
+            assertEquals("owned",result["unlock_id"])
+            assertEquals(dramaRequestId("key1"),result["request_id"])
+            assertEquals("d",result["drama_id"]);assertEquals("a",result["episode_id"])
+            assertTrue(listOf("cost_coin","balance_before","balance_after").none(result::containsKey))
         } finally {scope.cancel()}
     }
     @Test fun priceChangeNeverReportsConfirmedQuoteAsDebit() {

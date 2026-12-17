@@ -279,7 +279,7 @@ class ShortDramaPlaybackController(
         val request=dramaRequestId(intent.idempotencyKey)
         val props=contentProperties(intent.episodeId)+(episode?.let { dramaEpisodeRights(it) } ?: emptyMap())+mapOf("drama_id" to intent.dramaId,"request_id" to request,"unlock_id" to request,"is_retry" to analyticsRetry)
         fun outcome(status:String,reason:String?=null,result:yumo.achat.core.backend.DramaUnlockResult?=null) {
-            if(version!=generation || closed || status=="unknown" || (status=="success" && result?.debit==null)) return
+            if(version!=generation || closed || status=="unknown") return
             val name=if(status=="success")"short_ep_unlock_success" else "short_ep_unlock_fail"
             analytics.event(name,props+buildMap<String,Any>{ if(status=="success") {
                 result?.unlockId?.let { put("unlock_id",it) }

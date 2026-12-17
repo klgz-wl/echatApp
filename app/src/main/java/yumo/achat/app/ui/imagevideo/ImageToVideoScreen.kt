@@ -1042,7 +1042,7 @@ private fun ImageToVideoHomeScreen(
         page: Int = 1,
         append: Boolean = false,
     ) {
-        if(section == TemplateSection.Video && !append) videoRequestStartedAt = System.currentTimeMillis()
+        if(section == TemplateSection.Video && !append) videoRequestStartedAt = android.os.SystemClock.elapsedRealtime()
         val modality = if (section == TemplateSection.Video) "video" else "image"
         val gateRevisionAtStart = homeGateRevision
         val gateTargetAtStart = attributionRuntime?.currentGateTarget()
@@ -1728,7 +1728,7 @@ private fun ImageToVideoHomeScreen(
             imageTemplateErrorMessage = null,
         )
         try {
-            videoRequestStartedAt = System.currentTimeMillis()
+            videoRequestStartedAt = android.os.SystemClock.elapsedRealtime()
             val homeData = authViewModel.loadHome {
                 if (attributionRuntime != null && (gateRevisionAtStart != attributionRuntime.homeGateRevision.value ||
                         gateTargetAtStart != attributionRuntime.currentGateTarget())) {
@@ -2713,6 +2713,7 @@ internal fun TemplateFeedPager(
     modifier: Modifier = Modifier,
     tracker: yumo.achat.core.analytics.EventTracker = yumo.achat.core.analytics.NoOpEventTracker, analyticsUserId: String? = null, videoAnalytics: Boolean = false, requestStartedAt: Long? = null,
 ) {
+    val pageStartedAt = remember(analyticsUserId) { android.os.SystemClock.elapsedRealtime() }
     val leaveLifecycle = LocalLifecycleOwner.current.lifecycle
     var lastVisibleIndex by remember { mutableIntStateOf(currentTemplate) }
     var activeStart by remember { mutableStateOf<Long?>(null) }
@@ -2750,7 +2751,6 @@ internal fun TemplateFeedPager(
         return
     }
 
-    val startedAt = remember { requestStartedAt ?: System.currentTimeMillis() }
     val exposed = remember { mutableSetOf<String>() }
     var viewed by remember { mutableStateOf(false) }
     fun cardEvent(name: String, template: VisualTemplate, index: Int) {
@@ -2787,13 +2787,13 @@ internal fun TemplateFeedPager(
         onDispose {lifecycle.removeObserver(observer)}
     }
     DisposableEffect(buffer) {onDispose {buffer.close()}}
-    LaunchedEffect(pagerState,foreground,isPlaying,videoAnalytics) {
+    LaunchedEffect(pagerState,foreground,isPlaying,videoAnalytics,isLoading,errorMessage,requestStartedAt) {
         if(!foreground || !isPlaying || !videoAnalytics) return@LaunchedEffect
         snapshotFlow { pagerState.layoutInfo }.collect { layout ->
             val visible = layout.visiblePagesInfo.filter { (minOf(it.offset+layout.pageSize,layout.viewportEndOffset)-maxOf(it.offset,layout.viewportStartOffset)).coerceAtLeast(0).toLong()*2 >= layout.pageSize && layout.pageSize > 0 }
             if(visible.isNotEmpty() && !viewed && !isLoading && errorMessage == null) {
                 withFrameNanos { }; viewed=true
-                tracker.trackProduct("video_home_view",mapOf("page_name" to "video_home","page_variant" to "feed","source" to "bottom_tab_video","load_duration" to System.currentTimeMillis()-startedAt,"feed_init_count" to visible.size),analyticsUserId)
+                tracker.trackProduct("video_home_view",mapOf("page_name" to "video_home","page_variant" to "feed","source" to "bottom_tab_video","load_duration" to videoHomeLoadDuration(pageStartedAt,requestStartedAt,android.os.SystemClock.elapsedRealtime()),"feed_init_count" to visible.size),analyticsUserId)
             }
             visible.forEach { page ->
                 val index = Math.floorMod(page.index,templates.size);val template=templates[index]

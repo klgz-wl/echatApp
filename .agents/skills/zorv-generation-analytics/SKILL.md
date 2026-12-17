@@ -27,3 +27,6 @@ description: Implement or review visual-generation spreadsheet events, accepted 
 - Persist generationSubmissionKey only immediately before the real create request, after local VIP/coin gates. Choosing a key for a rejected preflight is not evidence of an old submitted operation; a first actual create after recharge must retain fresh-request trust.
 - For creation-page balance recharge, freeze the actual template modality into a separate saved payment business-source category at navigation ingress. Video maps video, image maps image (latest confirmation), unknown remains absent. Reset it on unrelated manual purchase entry so a retained template cannot contaminate profile/live payments; direct button source stays generation.
 - User confirms no automatic coin check on subscription return; preserve recheck at explicit Generate. Known image recharge category is image, not other. Nullable/unknown parameters may be omitted; no artificial zero or inferred failure is required.
+
+## Current balance after terminal failure (2026-12-17)
+- Keep original debit for generation cost telemetry, independently of current wallet. Terminal failure can lead to backend refund and a later authoritative wallet increase; refresh through owner/revision guards and accept the real response. No refund event or balance-difference-based consumption correction is introduced.

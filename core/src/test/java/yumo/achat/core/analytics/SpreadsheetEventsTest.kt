@@ -25,8 +25,22 @@ class SpreadsheetEventsTest {
     }
     @Test fun quotesAndRefundsDoNotBecomeConsumption() {
         val events=projectSpreadsheetEvents("short_ep_unlock_success",mapOf("request_id" to "original","diamond_cost" to 50,"refund_amount" to 7))
-        assertTrue(events.isEmpty())
+        val unlock=events.single()
+        assertEquals("app_drama_unlock",unlock.name)
+        assertEquals("success",unlock.parameters["unlock_result"])
+        assertEquals("original",unlock.parameters["unlock_id"])
         assertTrue(events.none{it.parameters.containsKey("cost_coin")||it.parameters.containsKey("refund_amount")})
+        assertFalse(unlock.parameters.containsKey("balance_after"))
+    }
+    @Test fun unlockMoneyRequiresValidatedDebitAndKeepsZero() {
+        val values=mapOf<String,Any>("request_id" to "request","unlock_id" to "unlock","drama_id" to "d","episode_id" to "e")
+        val without=projectSpreadsheetEvents("short_ep_unlock_success",values)
+        assertEquals(listOf("app_drama_unlock"),without.map {it.name})
+        assertEquals("d",without.single().parameters["drama_id"])
+        val with=projectSpreadsheetEvents("short_ep_unlock_success",values+mapOf("cost_coin" to 3L,"balance_before" to 3L,"balance_after" to 0L))
+        assertEquals(setOf("app_drama_unlock","app_coin_consume"),with.map {it.name}.toSet())
+        assertTrue(with.all {it.parameters["cost_coin"]==3L && it.parameters["balance_after"]==0L})
+        assertEquals(without.single().key,with.single {it.name=="app_drama_unlock"}.key)
     }
     @Test fun knownGenerationDurationAndActualDebitPropagateOnce() {
         val input=mapOf<String,Any>("gen_id" to "task","cost_coin" to 12,"balance_before" to 20,"balance_after" to 8,"video_duration" to 8,"source" to "video_home_feed")

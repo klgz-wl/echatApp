@@ -98,7 +98,6 @@ fun projectSpreadsheetEvents(name: String, p: Map<String, Any>): List<Spreadshee
         "short_ep_unlock_success", "short_ep_unlock_fail" -> {
             val id=(p["request_id"] ?: p["unlock_id"])?.toString() ?: return events
             val result=if(name.endsWith("success"))"success"else"fail"
-            if(result=="success" && debit==null)return events
             val values=p.filterKeys{it in setOf("drama_id","episode_id")}+money+mapOf("unlock_id" to (p["unlock_id"] ?: id),"unlock_result" to result,"source" to "shortdrama")
             add("app_drama_unlock",values,"app:unlock:$id:$result")
             if(debit!=null)add("app_coin_consume",values+mapOf("consume_id" to id,"consume_type" to "drama_unlock","consume_result" to result),"app:consume:unlock:$id:$result")
