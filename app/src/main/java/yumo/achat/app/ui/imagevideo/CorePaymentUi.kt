@@ -49,6 +49,12 @@ internal data class CorePaymentPresentation(
 internal fun allowsUnconfirmedTopUpSelection(state: PaymentViewState): Boolean =
     yumo.achat.core.payment.allowsUnconfirmedPaymentReplacement(state)
 
+/** Only a terminal failed diamond order can be replaced without original-order retry. */
+internal fun canStartFreshAfterFailedPayment(state: PaymentViewState): Boolean =
+    !state.busy && !state.storageFailed && !state.checkoutVisible &&
+        state.record?.let { it.productType == "diamond" && it.stage == PaymentStage.FAILED &&
+            !it.officialPurchasePending } == true
+
 /** A failed official preparation never opened Play; retrying the same pack must re-route. */
 internal fun shouldStartFreshOfficialPreparation(state: PaymentViewState, selectedProductId: String?): Boolean {
     val record = state.record ?: return false
@@ -65,7 +71,8 @@ internal fun shouldStartFreshOfficialPreparation(state: PaymentViewState, select
 
 /** Hide detached/changed-amount identity without deleting original-order evidence. */
 internal fun visibleTopUpPaymentState(state:PaymentViewState,selectedProductId:String?):PaymentViewState =
-    if(state.record?.selectionReleased==true || (selectedProductId!=null && state.record?.productId!=selectedProductId && allowsUnconfirmedTopUpSelection(state)))
+    if(state.record?.selectionReleased==true || (selectedProductId!=null && state.record?.productId!=selectedProductId &&
+            (allowsUnconfirmedTopUpSelection(state) || canStartFreshAfterFailedPayment(state))))
         state.copy(record=null,checkoutVisible=false) else state
 
 internal fun locksTopUpProductSelection(state: PaymentViewState,
