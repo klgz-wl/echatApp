@@ -4,6 +4,8 @@ description: Diagnose or change Zorv diamond checkout, Play purchase evidence, b
 ---
 # Diamond checkout confirmation
 
+- A backend-terminal FAILED diamond order must not leak its failure/expiry prompt into a different selected pack. Hide that record from the selected-pack presentation while preserving storage and accounting evidence. Explicit retry starts a fresh purchase instead of querying/reopening the failed order; retain busy, visible checkout, actual Play pending/purchased guards and original-order reconciliation.
+
 - Replacing a selected amount must revoke the old order's presentation lease while renewing the still-visible purchase entry with an independent lease. Preserve the original entry validity predicate and sheet identity; never renew an already revoked/hidden entry. Otherwise clearing old-order authority silently disables Continue for the new pack.
 
 - Live recharge ModalBottomSheet is a separate window above in-Activity checkout WebView. Suspend its modal while third-party WebView checkout is visible; preserve sheet identity, presentation lease, selection and original-order reconciliation. Resume the same sheet on checkout close/error/expiry without invoking recharge dismissal or creating another order. Verify modal absence and return-state retention with emulator UI coverage; never submit payment for layout validation.

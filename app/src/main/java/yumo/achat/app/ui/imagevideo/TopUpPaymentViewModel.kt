@@ -296,7 +296,8 @@ internal class CoreTopUpPaymentController(
         }
         val old = coreState.record ?: return
         val epoch = sessions.current?.epoch ?: return
-        if (selectedProductId == null || old.productId == selectedProductId || !allowsUnconfirmedTopUpSelection(coreState)) return
+        if (selectedProductId == null || old.productId == selectedProductId ||
+            (!allowsUnconfirmedTopUpSelection(coreState) && !canStartFreshAfterFailedPayment(coreState))) return
 
         val previousPresentation = orderPresentations[old.key]
         if (previousPresentation != null && previousPresentation === livePresentation) {
@@ -311,6 +312,7 @@ internal class CoreTopUpPaymentController(
         state = TopUpPurchaseState.Idle
         checkoutState = TopUpCheckoutState.Idle
 
+        if (canStartFreshAfterFailedPayment(coreState)) return
         localAdmission = true
         updateOperationBusy()
         scope.launch {
@@ -340,7 +342,8 @@ internal class CoreTopUpPaymentController(
                 val current = sessions.current?.takeIf { it.epoch == expectedEpoch } ?: return@launch
                 var owned = ownedTopUpPaymentState(payments.state.value, current)
                 var record = owned.record
-                var replacing=record!=null && selectedProductId!=record.productId && allowsUnconfirmedTopUpSelection(owned)
+                var replacing=canStartFreshAfterFailedPayment(owned) ||
+                    (record!=null && selectedProductId!=record.productId && allowsUnconfirmedTopUpSelection(owned))
                 if (record != null && shouldStartFreshOfficialPreparation(owned, selectedProductId)) {
                     if (payments.releaseUnconfirmedSelectionAwait(record.key, current.epoch)) {
                         record = null

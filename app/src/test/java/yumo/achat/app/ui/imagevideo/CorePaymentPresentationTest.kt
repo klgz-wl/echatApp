@@ -8,6 +8,22 @@ import yumo.achat.core.payment.PaymentStage
 import yumo.achat.core.payment.PaymentViewState
 
 class CorePaymentPresentationTest {
+    @Test fun `expired terminal failure does not follow another amount`() {
+        val record = PaymentRecord("old", "user", "coins100", "main", orderId = "old-order",
+            productType = "diamond", stage = PaymentStage.FAILED, error = "payment_expired",
+            initialized = yumo.achat.core.payment.InitializedPayment("old-order", "third_party", "payu_web", "webview"))
+        val state = PaymentViewState("epoch", record)
+        assertTrue(canStartFreshAfterFailedPayment(state))
+        assertFalse(canStartFreshAfterFailedPayment(state.copy(busy = true)))
+        assertFalse(canStartFreshAfterFailedPayment(state.copy(storageFailed = true)))
+        assertFalse(canStartFreshAfterFailedPayment(state.copy(checkoutVisible = true)))
+        assertFalse(canStartFreshAfterFailedPayment(state.copy(record = record.copy(officialPurchasePending = true))))
+        assertFalse(canStartFreshAfterFailedPayment(state.copy(record = record.copy(stage = PaymentStage.AWAITING_FULFILLMENT))))
+        assertFalse(canStartFreshAfterFailedPayment(state.copy(record = record.copy(stage = PaymentStage.CHECKOUT))))
+        assertFalse(canStartFreshAfterFailedPayment(state.copy(record = record.copy(productType = "membership"))))
+        org.junit.Assert.assertNull(visibleTopUpPaymentState(state, "coins200").record)
+        org.junit.Assert.assertEquals(record, visibleTopUpPaymentState(state, "coins100").record)
+    }
     @Test fun `unknown official result unlocks amount selection and explicit new payment`() {
         val record = PaymentRecord("old", "user", "coins100", "main", orderId = "old-order",
             productType = "diamond", stage = PaymentStage.UNCERTAIN,
