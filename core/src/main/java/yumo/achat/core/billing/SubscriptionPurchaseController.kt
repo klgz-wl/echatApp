@@ -15,12 +15,12 @@ import yumo.achat.core.analytics.*
 import yumo.achat.core.auth.Session
 import yumo.achat.core.auth.SessionCoordinator
 import yumo.achat.core.network.ServiceFailure
-import yumo.achat.core.payment.PaymentRepository
+import yumo.achat.core.payment.*
 import javax.inject.Inject
 import javax.inject.Singleton
 import java.util.UUID
 
-enum class SubscriptionPurchaseStage { Idle, Loading, Ready, Purchasing, Closing, Pending, AwaitingFulfillment, Success, Cancelled, Error }
+enum class SubscriptionPurchaseStage { Idle, Loading, Ready, Purchasing, Closing, Pending, AwaitingFulfillment, Success, Cancelled, Error, Checkout }
 data class SubscriptionPurchaseUiState(
     val stage: SubscriptionPurchaseStage = SubscriptionPurchaseStage.Idle,
     val products: List<BillingProduct> = emptyList(),
@@ -31,11 +31,16 @@ data class SubscriptionPurchaseUiState(
     val fulfilledOrderId: String? = null, val ownerUserId: String? = null,
     val hasUnresolvedOrder: Boolean = false,
     val unavailableProductIds: Set<String> = emptySet(),
+    val paymentOptions: PaymentOptions? = null,
+    val thirdPartyCheckout: PaymentRecord? = null,
+    val activePaymentMethod: String? = null,
 )
 
 enum class SubscriptionCheckoutAction { Buy, Resume, Check, Unavailable }
 
 fun subscriptionCheckoutAction(state: SubscriptionPurchaseUiState, selectedProduct: String?): SubscriptionCheckoutAction = when {
+    state.canChangePlan && selectedProduct !in state.unavailableProductIds &&
+        state.stage in setOf(SubscriptionPurchaseStage.Error, SubscriptionPurchaseStage.Cancelled) -> SubscriptionCheckoutAction.Buy
     state.hasUnresolvedOrder && state.stage == SubscriptionPurchaseStage.Error && !state.canRetrySamePlan -> SubscriptionCheckoutAction.Check
     state.hasUnresolvedOrder && state.canRetrySamePlan && !state.canChangePlan -> SubscriptionCheckoutAction.Resume
     selectedProduct in state.unavailableProductIds -> SubscriptionCheckoutAction.Unavailable
@@ -85,7 +90,7 @@ internal fun subscriptionOrderPricing(mode: String?): SubscriptionOrderPricing? 
 }
 
 @Serializable
-private data class SubscriptionOrder(
+internal data class SubscriptionOrder(
     val owner: String, val productId: String, val sku: String, val period: String,
     val requestId: String, val orderId: String? = null,
     val priceMicros: Long? = null, val currency: String? = null,
@@ -95,6 +100,9 @@ private data class SubscriptionOrder(
     val purchaseId: String? = null, val fulfilled: Boolean = false,
     val orderCreationSource: String? = null, val orderCreateStarted: Boolean = false,
     val obfuscatedAccountId: String? = null, val obfuscatedProfileId: String? = null,
+    val paymentPreference: String? = null, val quoteId: String? = null,
+    val initialized: InitializedPayment? = null, val checkoutExitReason: String? = null,
+    val fallbackRequestId: String? = null, val fallbackFromOrderId: String? = null,
 ) { override fun toString() = "SubscriptionOrder(identity hidden)" }
 
 @Singleton
@@ -120,6 +128,9 @@ class SubscriptionPurchaseController @Inject constructor(
     private val ledger = SubscriptionPurchaseLedger(json, { prefs.getString(it, null) }, { key, value ->
         check(prefs.edit().putString(key, value).commit())
     })
+    private val webDismissals = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile private var webEntryVisible = false
+    private val webEntryRevision = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var activePlayRequest: PurchaseRequest? = null
     fun onForeground() { recovery.request() }
 
@@ -170,7 +181,9 @@ class SubscriptionPurchaseController @Inject constructor(
         json.decodeFromString<SubscriptionOrder>(it).also { order -> check(order.owner == owner) }
     }
     private suspend fun save(order: SubscriptionOrder) = withContext(Dispatchers.IO) {
-        check(prefs.edit().putString(order.owner, json.encodeToString(order)).commit())
+        val durable = if (order.initialized?.channelType == "third_party")
+            order.copy(checkoutExitReason = webDismissals[order.requestId] ?: order.checkoutExitReason) else order
+        check(prefs.edit().putString(order.owner, json.encodeToString(durable)).commit())
     }
     private fun publish(session: Session, stage: SubscriptionPurchaseStage, product: String? = null, error: String? = null,
         canRetrySamePlan: Boolean = false, canChangePlan: Boolean = false, fulfilledOrderId: String? = null) {
@@ -178,6 +191,7 @@ class SubscriptionPurchaseController @Inject constructor(
         mutable.value = mutable.value.copy(stage = stage, productId = product, error = error,
             canRetrySamePlan = canRetrySamePlan, canChangePlan = canChangePlan,
             hasUnresolvedOrder = prefs.contains(session.userId),
+            activePaymentMethod = runCatching { read(session.userId) }.getOrNull()?.let { it.initialized?.channelType ?: it.paymentPreference },
             ownerUserId = session.userId, fulfilledOrderId = fulfilledOrderId ?: mutable.value.fulfilledOrderId)
     }
     private fun history(owner: String): List<SubscriptionOrder> = prefs.getString(owner + "_history", null)?.let {
@@ -185,7 +199,7 @@ class SubscriptionPurchaseController @Inject constructor(
     }.orEmpty()
     private suspend fun archive(session: Session, order: SubscriptionOrder) = withContext(Dispatchers.IO) {
         requireOwner(session)
-        val records = (history(session.userId) + order).distinctBy { it.requestId }
+        val records = history(session.userId).filterNot { it.requestId == order.requestId } + order
         check(prefs.edit().putString(session.userId + "_history", json.encodeToString(records))
             .remove(session.userId).commit())
     }
@@ -215,21 +229,77 @@ class SubscriptionPurchaseController @Inject constructor(
         }
     }
 
-    suspend fun buy(activity: Activity, productId: String, sku: String, billingPeriod: String, trigger: String = "subscription", isVip: Boolean? = null) = lock.withLock {
+    suspend fun loadPaymentOptions(productIds: List<String>) {
+        val session = active()
+        val options = try { payments.options(productIds, session) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+        requireOwner(session)
+        mutable.value = mutable.value.copy(paymentOptions = options)
+    }
+
+    suspend fun buy(activity: Activity, productId: String, sku: String, billingPeriod: String, trigger: String = "subscription",
+        isVip: Boolean? = null, preference: String? = null, quoteId: String? = null) = lock.withLock {
+        buyLocked(activity, productId, sku, billingPeriod, trigger, isVip, preference, quoteId)
+    }
+
+    suspend fun resumeExisting(activity: Activity) = lock.withLock {
+        val session = active()
+        val order = read(session.userId) ?: return@withLock
+        buyLocked(activity, order.productId, order.sku, order.period, order.trigger ?: "subscription", order.isVip,
+            order.paymentPreference, order.quoteId)
+    }
+
+    private suspend fun buyLocked(activity: Activity, productId: String, sku: String, billingPeriod: String, trigger: String,
+        isVip: Boolean?, preference: String?, quoteId: String?) = coroutineScope {
         val session = active()
         var operation = "admission"
         var creatingRequestId: String? = null
         try {
             if (productId in mutable.value.unavailableProductIds) {
                 publish(session, SubscriptionPurchaseStage.Error, productId, "subscription_product_unavailable", canChangePlan = true)
-                return@withLock
+                return@coroutineScope
             }
             if (lease == null) lease = admission.tryAcquire() ?: error("billing_busy")
             publish(session, SubscriptionPurchaseStage.Purchasing, productId)
             var existing = read(session.userId)
+            if (existing?.paymentPreference == "third_party" && existing.initialized?.channelType != "official" && existing.orderId != null &&
+                existing.productId == productId && preference == "official") {
+                continueWebLocked(activity, session, existing, "manual_official", userInitiated = true)
+                return@coroutineScope
+            }
+            if (existing?.initialized?.channelType == "third_party") {
+                if (existing.productId == productId && preference == "third_party" && existing.quoteId == quoteId &&
+                    existing.initialized?.expiresAt?.let(::paymentTime)?.let { it > System.currentTimeMillis() } == true &&
+                    existing.checkoutExitReason == "user_cancel") {
+                    val status = payments.status(existing.orderId!!, session)
+                    requireOwner(session)
+                    if (status.successful) { finishWebFulfillment(session, existing); return@coroutineScope }
+                    if (status.status == "paid") {
+                        publish(session, SubscriptionPurchaseStage.AwaitingFulfillment, productId)
+                        return@coroutineScope
+                    }
+                    if (status.status == "pending") {
+                        mutable.value = mutable.value.copy(thirdPartyCheckout = webRecord(existing, session))
+                        publish(session, SubscriptionPurchaseStage.Checkout, productId)
+                        return@coroutineScope
+                    }
+                }
+                if (existing.fallbackRequestId != null && existing.checkoutExitReason == null) {
+                    continueWebLocked(activity, session, existing, "checkout_failed", userInitiated = true)
+                    return@coroutineScope
+                }
+                if (existing.checkoutExitReason != null) { archive(session, existing); existing = null }
+                else { publish(session, SubscriptionPurchaseStage.Error, existing.productId, "subscription_verification_pending"); return@coroutineScope }
+            }
             if (existing?.userCancelled == true && !existing.fulfilled) {
                 clearCancelledOrder(existing)
                 existing = null
+            }
+            if (preference == "third_party" && existing == null ||
+                existing?.paymentPreference == "third_party" && existing.initialized == null) {
+                buyWebLocked(activity, session, existing, productId, sku, billingPeriod, trigger, isVip, quoteId)
+                return@coroutineScope
             }
             operation = "billing_connect"
             check(manager.connect().isSuccess)
@@ -255,11 +325,11 @@ class SubscriptionPurchaseController @Inject constructor(
                 requireOwner(session)
                 if (previous.orderId != null && (status?.status == "paid" || hasPurchase)) {
                     reconcile(session, previous)
-                    return@withLock
+                    return@coroutineScope
                 }
                 if (decision == SubscriptionRetryDecision.Blocked && previous.orderId != null) {
                     publish(session, SubscriptionPurchaseStage.Error, previous.productId, "subscription_verification_pending")
-                    return@withLock
+                    return@coroutineScope
                 }
                 if (decision == SubscriptionRetryDecision.Replaceable &&
                     (previous.productId != productId || status?.terminalFailure == true)) {
@@ -270,22 +340,23 @@ class SubscriptionPurchaseController @Inject constructor(
                         if (decision == SubscriptionRetryDecision.SamePlanOnly) "subscription_retry_same_plan" else "subscription_verification_pending",
                         canRetrySamePlan = decision == SubscriptionRetryDecision.SamePlanOnly)
                     if (decision == SubscriptionRetryDecision.SamePlanOnly) { lease?.close(); lease = null }
-                    return@withLock
+                    return@coroutineScope
                 }
             }
             if (existing == null && activeStoreOwnership.isNotEmpty()) {
                 publish(session, SubscriptionPurchaseStage.Error, productId, "subscription_already_owned", canChangePlan = true)
-                return@withLock
+                return@coroutineScope
             }
             var order = existing ?: SubscriptionOrder(session.userId, productId, sku, billingPeriod, UUID.randomUUID().toString(),
                 trigger = trigger, isVip = isVip, purchaseId = UUID.randomUUID().toString(),
-                orderCreationSource = orders.creationSource).also { save(it) }
+                orderCreationSource = if (preference != null) "payment_service" else orders.creationSource,
+                paymentPreference = preference, quoteId = quoteId).also { save(it) }
             if (order.orderId == null) {
                 operation = "create_order"
                 creatingRequestId = order.requestId
                 if (!yumo.achat.core.payment.canReplayOrderCreation(order.orderCreationSource, order.orderCreateStarted)) {
                     publish(session, SubscriptionPurchaseStage.Error, order.productId, "subscription_order_creation_unknown")
-                    return@withLock
+                    return@coroutineScope
                 }
                 val source = yumo.achat.core.payment.orderCreationSource(order.orderCreationSource) ?: error("invalid_order_source")
                 if (source == yumo.achat.core.payment.OrderCreationSource.Business) {
@@ -294,7 +365,9 @@ class SubscriptionPurchaseController @Inject constructor(
                 }
                 val created = if (source == yumo.achat.core.payment.OrderCreationSource.Business) {
                     orders.createBusiness(productId, order.requestId, order.trigger ?: "subscription", session)
-                } else payments.createOrderWithTrigger(productId, order.requestId, order.trigger, session)
+                } else if (order.paymentPreference != null) payments.createOrderWithChoice(productId, order.requestId, order.trigger,
+                    order.paymentPreference, order.quoteId, session)
+                else payments.createOrderWithTrigger(productId, order.requestId, order.trigger, session)
                 requireOwner(session)
                 order = order.copy(orderId = created.orderId, obfuscatedAccountId = created.obfuscatedAccountId,
                     obfuscatedProfileId = created.obfuscatedProfileId); save(order)
@@ -305,12 +378,26 @@ class SubscriptionPurchaseController @Inject constructor(
                 val tracked = manager.trackedPurchaseRecord(it.purchaseToken)
                 tracked?.ownerUserId == session.userId && tracked.businessOrderId == order.orderId
             } || payments.status(order.orderId!!, session).status == "paid") {
-                reconcile(session, order); return@withLock
+                reconcile(session, order); return@coroutineScope
             }
             operation = "initialize_payment"
             val route = payments.initialize(order.orderId!!, session)
             android.util.Log.i("SubscriptionCheckout", "initialized type=${route.channelType} channel=${route.channelCode} skuMatch=${route.sdkParams?.productId == sku}")
+            if (route.channelType == "third_party") {
+                requireOwner(session)
+                order = order.copy(initialized = route)
+                save(order)
+                if (webEntryVisible) {
+                    mutable.value = mutable.value.copy(thirdPartyCheckout = webRecord(order, session))
+                    publish(session, SubscriptionPurchaseStage.Checkout, order.productId)
+                } else {
+                    publish(session, SubscriptionPurchaseStage.Error, order.productId, "subscription_verification_pending")
+                    lease?.close(); lease = null
+                }
+                return@coroutineScope
+            }
             check(route.channelType == "official" && route.channelCode == "google_play" && route.sdkParams?.productId == sku)
+            order = order.copy(initialized = route)
             requireOwner(session)
             order = order.copy(priceMicros = order.priceMicros ?: phase.priceAmountMicros, currency = order.currency ?: product.currencyCode, userCancelled = false)
             save(order)
@@ -324,6 +411,7 @@ class SubscriptionPurchaseController @Inject constructor(
                 catch (_: Exception) { /* Analytics cannot prevent a purchase. */ }
             }
             requireOwner(session)
+            if (sourcePaymentBlocksOfficial(session, order)) return@coroutineScope
             operation = "launch_play"
             val request = withContext(Dispatchers.Main.immediate) {
                 manager.launchPurchaseFlow(activity, sku, BillingProductType.SUBS, offer.offerToken,
@@ -357,7 +445,7 @@ class SubscriptionPurchaseController @Inject constructor(
                 val reconciled = withTimeoutOrNull(45_000) { reconcile(session, order); true } ?: false
                 if (!reconciled) publish(session, SubscriptionPurchaseStage.Error, productId,
                     "subscription_verification_pending")
-                return@withLock
+                return@coroutineScope
             }
             // Finish Play obligations using the frozen owner even if the current account changed.
             if (result.isSuccess) result.data?.let { processPurchased(order, it) }
@@ -370,7 +458,7 @@ class SubscriptionPurchaseController @Inject constructor(
                             SubscriptionPurchaseStage.Cancelled, productId, canRetrySamePlan = true, canChangePlan = true)
                     },
                 )
-                return@withLock
+                return@coroutineScope
             }
             requireOwner(session)
             when {
@@ -385,6 +473,25 @@ class SubscriptionPurchaseController @Inject constructor(
             if (sessions.current?.epoch == session.epoch) {
                 val saved = runCatching { read(session.userId) }.getOrNull()
                 val rejected = failure as? yumo.achat.core.payment.PaymentFailure.Http
+                if (rejected?.reason == "PAYMENT_PAID_AWAITING_FULFILLMENT" && saved != null) {
+                    if (!sourcePaymentBlocksOfficial(session, saved)) {
+                        mutable.value = mutable.value.copy(thirdPartyCheckout = null)
+                        publish(session, SubscriptionPurchaseStage.AwaitingFulfillment, saved.productId)
+                    }
+                    return@coroutineScope
+                }
+                if (rejected?.reason == "PAYMENT_QUOTE_REFRESH_REQUIRED" && saved != null) {
+                    val safeToReplace = saved.orderId == null || runCatching {
+                        payments.status(saved.orderId, session).terminalFailure
+                    }.getOrDefault(false)
+                    if (safeToReplace) {
+                        archive(session, saved)
+                        lease?.close(); lease = null
+                    }
+                    loadPaymentOptions(mutable.value.paymentOptions?.products?.map { it.productId } ?: listOf(productId))
+                    publish(session, SubscriptionPurchaseStage.Error, productId, "subscription_quote_updated", canChangePlan = safeToReplace)
+                    return@coroutineScope
+                }
                 val canArchive = saved != null && canArchiveRejectedSubscriptionCreation(
                     operation, rejected?.status, rejected?.reason, saved.orderId != null,
                     creatingRequestId != null && saved.requestId == creatingRequestId && saved.productId == productId,
@@ -410,11 +517,282 @@ class SubscriptionPurchaseController @Inject constructor(
         }
     }
 
+    private suspend fun buyWebLocked(activity: Activity, session: Session, existing: SubscriptionOrder?, productId: String,
+        sku: String, period: String, trigger: String, isVip: Boolean?, quoteId: String?) {
+        check(!manager.hasActiveSubscriptionCheckout()) { "billing_busy" }
+        val entryRevision = webEntryRevision.get()
+        var order = existing ?: SubscriptionOrder(session.userId, productId, sku, period, UUID.randomUUID().toString(),
+            paymentPreference = "third_party", quoteId = quoteId, trigger = trigger, isVip = isVip,
+            purchaseId = UUID.randomUUID().toString(), orderCreationSource = "payment_service").also { save(it) }
+        if (order.fallbackRequestId != null) {
+            continueWebLocked(activity, session, order, "unknown_error", userInitiated = true)
+            return
+        }
+        if (order.orderId == null) {
+            val created = payments.createOrderWithChoice(order.productId, order.requestId, order.trigger,
+                "third_party", order.quoteId, session)
+            requireOwner(session)
+            order = order.copy(orderId = created.orderId, obfuscatedAccountId = created.obfuscatedAccountId,
+                obfuscatedProfileId = created.obfuscatedProfileId)
+            save(order)
+        }
+        val route = try { payments.initialize(order.orderId!!, session) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            if ((failure as? PaymentFailure.Http)?.reason == "PAYMENT_QUOTE_REFRESH_REQUIRED") throw failure
+            requireOwner(session)
+            if (subscriptionPresentationCurrent(entryRevision, webEntryRevision.get(), webEntryVisible)) {
+                continueWebLocked(activity, session, order, "unknown_error", userInitiated = true)
+            } else {
+                publish(session, SubscriptionPurchaseStage.Error, order.productId, "subscription_verification_pending")
+                lease?.close(); lease = null
+            }
+            return
+        }
+        requireOwner(session)
+        order = order.copy(initialized = route)
+        save(order)
+        if (!subscriptionPresentationCurrent(entryRevision, webEntryRevision.get(), webEntryVisible)) {
+            publish(session, SubscriptionPurchaseStage.Error, order.productId, "subscription_verification_pending", canRetrySamePlan = true)
+            lease?.close(); lease = null
+            return
+        }
+        if (route.channelType == "third_party") {
+            mutable.value = mutable.value.copy(thirdPartyCheckout = webRecord(order, session))
+            publish(session, SubscriptionPurchaseStage.Checkout, order.productId)
+            recordThirdPartyEvent("page_opened")
+        } else {
+            // Definitive pre-create rejection can initialize official on the same business order.
+            buyLocked(activity, order.productId, route.sdkParams?.productId ?: sku, order.period,
+                order.trigger ?: "subscription", order.isVip, "official", order.quoteId)
+        }
+    }
+
+    fun recordThirdPartyEvent(type: String, url: String? = null) {
+        val session = sessions.current ?: return
+        val record = mutable.value.thirdPartyCheckout ?: return
+        scope.launch {
+            try {
+                payments.event(record.orderId ?: return@launch,
+                    PaymentClientEvent(type, record.initialized?.channelCode, record.initialized?.openMode,
+                        page = "membership_paywall", url = url, occurredAt = paymentTimestamp(System.currentTimeMillis())), session)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Diagnostics never determine payment truth. */ }
+        }
+    }
+
+    fun setEntryVisible(visible: Boolean) {
+        webEntryVisible = visible
+        webEntryRevision.incrementAndGet()
+        if (!visible) dismissThirdParty("user_cancel")
+    }
+
+    private fun webRecord(order: SubscriptionOrder, session: Session): PaymentRecord = PaymentRecord(
+        key = order.requestId, userId = session.userId, productId = order.productId,
+        source = order.trigger ?: "subscription", orderId = order.orderId, initialized = order.initialized,
+        stage = PaymentStage.CHECKOUT, openedAt = System.currentTimeMillis(),
+        deadline = order.initialized?.expiresAt?.let(::paymentTime), productType = "membership",
+        paymentPreference = order.paymentPreference, quoteId = order.quoteId,
+    )
+
+    /** Persist suppression before asynchronous close/status callbacks can request a continuation. */
+    fun dismissThirdParty(reason: String) {
+        if (reason !in setOf("user_cancel", "timeout")) return
+        val session = sessions.current ?: return
+        val visible = mutable.value.thirdPartyCheckout ?: return
+        val order = read(session.userId)?.takeIf { it.requestId == visible.key } ?: return
+        webDismissals[order.requestId] = reason
+        recordThirdPartyEvent(if (reason == "timeout") "timeout_cancel" else "user_cancel")
+        val dismissed = order.copy(checkoutExitReason = reason)
+        check(prefs.edit().putString(order.owner, json.encodeToString(dismissed)).commit())
+        mutable.value = mutable.value.copy(thirdPartyCheckout = null,
+            stage = if (reason == "user_cancel") SubscriptionPurchaseStage.Cancelled else SubscriptionPurchaseStage.Error,
+            error = if (reason == "timeout") "subscription_checkout_timeout" else null,
+            canChangePlan = true, canRetrySamePlan = false)
+        lease?.close(); lease = null
+        scope.launch {
+            try { payments.fallback(order.orderId!!, UUID.randomUUID().toString(), reason, session) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Local durable suppression remains authoritative for automatic UI actions. */ }
+            onForeground()
+        }
+    }
+
+    suspend fun refreshThirdParty(activity: Activity) = lock.withLock {
+        val session = active()
+        val order = read(session.userId)?.takeIf { it.initialized?.channelType == "third_party" } ?: return@withLock
+        val status = try { payments.status(order.orderId!!, session) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return@withLock } // A polling/network failure is not a checkout failure.
+        requireOwner(session)
+        if (status.successful) { finishWebFulfillment(session, order); return@withLock }
+        if (status.status == "paid") {
+            mutable.value = mutable.value.copy(thirdPartyCheckout = null)
+            publish(session, SubscriptionPurchaseStage.AwaitingFulfillment, order.productId)
+            return@withLock
+        }
+        if (status.status == "expired" || status.safeFailureReason in setOf("timeout", "payment_expired")) {
+            dismissThirdParty("timeout")
+        } else if (status.terminalFailure) {
+            if (order.checkoutExitReason != null || webDismissals.containsKey(order.requestId)) {
+                mutable.value = mutable.value.copy(thirdPartyCheckout = null)
+                publish(session, SubscriptionPurchaseStage.Error, order.productId, "subscription_payment_unavailable", canChangePlan = true)
+                lease?.close(); lease = null
+            } else continueWebLocked(activity, session, order, "checkout_failed")
+        }
+    }
+
+    suspend fun thirdPartyFailed(activity: Activity, reason: String = "page_error") = lock.withLock {
+        val session = active()
+        val order = read(session.userId)?.takeIf { it.initialized?.channelType == "third_party" } ?: return@withLock
+        continueWebLocked(activity, session, order, reason)
+    }
+
+    private suspend fun continueWebLocked(activity: Activity, session: Session, original: SubscriptionOrder, reason: String, userInitiated: Boolean = false) {
+        val exit = webDismissals[original.requestId] ?: read(session.userId)?.checkoutExitReason
+        val manual = userInitiated && reason == "manual_official"
+        val channel = original.initialized?.channelType ?: original.paymentPreference
+        val allowed = if (manual) channel == "third_party" && !original.fulfilled
+            else subscriptionMayContinueToOfficial(channel, exit, reason, original.fulfilled)
+        if (!allowed ||
+            (!userInitiated && original.fallbackRequestId != null) || !webEntryVisible ||
+            (!userInitiated && mutable.value.thirdPartyCheckout?.key != original.requestId)) return
+        val entryRevision = webEntryRevision.get()
+        val requestId = original.fallbackRequestId ?: UUID.randomUUID().toString()
+        val claimed = original.copy(fallbackRequestId = requestId)
+        save(claimed)
+        mutable.value = mutable.value.copy(thirdPartyCheckout = null)
+        publish(session, SubscriptionPurchaseStage.Purchasing, original.productId)
+        try {
+            val next = payments.fallback(original.orderId!!, requestId, reason, session)
+            requireOwner(session)
+            if (!manual && webDismissals.containsKey(original.requestId)) return
+            when (next.action) {
+                "paid_awaiting_fulfillment" -> {
+                    publish(session, SubscriptionPurchaseStage.AwaitingFulfillment, original.productId)
+                    refreshWebLocked(session, claimed)
+                }
+                "official" -> {
+                    val init = next.initialization ?: throw PaymentFailure.InvalidResponse
+                    if (init.channelType != "official" || init.channelCode != "google_play") throw PaymentFailure.InvalidResponse
+                    archive(session, claimed)
+                    val child = SubscriptionOrder(session.userId, original.productId, init.sdkParams?.productId ?: original.sku,
+                        original.period, requestId, orderId = next.orderId, paymentPreference = "official",
+                        quoteId = original.quoteId, initialized = init, fallbackFromOrderId = original.orderId,
+                        trigger = original.trigger, isVip = original.isVip, purchaseId = UUID.randomUUID().toString(),
+                        orderCreationSource = "payment_service", obfuscatedAccountId = session.userId,
+                        obfuscatedProfileId = next.orderId)
+                    save(child)
+                    if (subscriptionPresentationCurrent(entryRevision, webEntryRevision.get(), webEntryVisible) && !activity.isFinishing && !activity.isDestroyed) {
+                        buyLocked(activity, child.productId, child.sku, child.period, child.trigger ?: "subscription", child.isVip,
+                            "official", child.quoteId)
+                    } else {
+                        publish(session, SubscriptionPurchaseStage.Error, child.productId, "subscription_retry_same_plan", canRetrySamePlan = true)
+                        lease?.close(); lease = null
+                    }
+                }
+                else -> {
+                    publish(session, SubscriptionPurchaseStage.Error, original.productId, "subscription_verification_pending")
+                    lease?.close(); lease = null
+                }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {
+            if (sessions.current?.epoch == session.epoch) publish(session, SubscriptionPurchaseStage.Error,
+                original.productId, "subscription_verification_pending", canRetrySamePlan = true)
+            lease?.close(); lease = null
+        }
+    }
+
+    /** Read known server facts once; never wait for an uncertain source to reach a terminal state. */
+    private suspend fun sourcePaymentBlocksOfficial(session: Session, order: SubscriptionOrder): Boolean {
+        val source = order.fallbackFromOrderId ?: return false
+        val status = try { payments.status(source, session) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            requireOwner(session)
+            if ((failure as? PaymentFailure.Http)?.status in setOf(401, 403)) throw failure
+            null
+        }
+        requireOwner(session)
+        if (status?.status != "paid") return false
+        mutable.value = mutable.value.copy(thirdPartyCheckout = null)
+        val original = history(session.userId).firstOrNull { it.orderId == source }
+        if (status.successful && original != null) {
+            archive(session, order) // Preserve the unlaunched official child for accounting/recovery.
+            finishWebFulfillment(session, original)
+        } else {
+            publish(session, SubscriptionPurchaseStage.AwaitingFulfillment, order.productId)
+        }
+        return true
+    }
+
+    private suspend fun finishWebFulfillment(session: Session, order: SubscriptionOrder) {
+        requireOwner(session)
+        // Trusted backend paid+fulfilled is sufficient for a web purchase; no Play receipt exists.
+        val claimKey = "web_success:${order.owner}:${order.orderId}"
+        if (!prefs.getBoolean(claimKey, false)) {
+            check(prefs.edit().putBoolean(claimKey, true).commit())
+            try {
+                val properties = paymentProperties("success", order.initialized?.channelCode ?: "payu_web", "subscription",
+                    order.trigger ?: "subscription", order.productId, order.orderId, "fulfilled")
+                tracker.purchaseSuccessOnIo(properties, order.owner, "web:${order.orderId}:purchase_success")
+            } catch (_: Exception) { /* Reporting cannot undo trusted fulfillment. */ }
+        }
+        archive(session, order.copy(fulfilled = true))
+        mutable.value = mutable.value.copy(thirdPartyCheckout = null)
+        publish(session, SubscriptionPurchaseStage.Success, order.productId, fulfilledOrderId = order.orderId)
+        lease?.close(); lease = null
+    }
+
+    private suspend fun refreshWebLocked(session: Session, order: SubscriptionOrder) {
+        val status = payments.status(order.orderId!!, session)
+        requireOwner(session)
+        when {
+            status.successful -> finishWebFulfillment(session, order)
+            status.status == "paid" -> {
+                mutable.value = mutable.value.copy(thirdPartyCheckout = null)
+                publish(session, SubscriptionPurchaseStage.AwaitingFulfillment, order.productId)
+            }
+            mutable.value.thirdPartyCheckout != null -> Unit
+            else -> {
+                val exited = order.checkoutExitReason != null || webDismissals.containsKey(order.requestId)
+                publish(session, if (exited && order.checkoutExitReason != "timeout") SubscriptionPurchaseStage.Cancelled else SubscriptionPurchaseStage.Error,
+                    order.productId, if (order.checkoutExitReason == "timeout") "subscription_checkout_timeout"
+                        else if (exited) null else "subscription_verification_pending", canChangePlan = exited,
+                    canRetrySamePlan = !exited && order.fallbackRequestId != null)
+                lease?.close(); lease = null
+            }
+        }
+    }
+
+    private suspend fun reconcileHistoricalWeb(session: Session, order: SubscriptionOrder) {
+        val status = payments.status(order.orderId ?: return, session)
+        requireOwner(session)
+        if (!status.successful) return
+        check(prefs.edit().putString(session.userId + "_history", json.encodeToString(
+            history(session.userId).map { if (it.requestId == order.requestId) it.copy(fulfilled = true) else it }
+        )).commit())
+        mutable.value = mutable.value.copy(ownerUserId = session.userId, fulfilledOrderId = order.orderId)
+    }
+
     suspend fun restore(): Boolean = lock.withLock {
         val session = sessions.current ?: return@withLock true
         var historyFailed = false
         try {
             val order = read(session.userId)
+            for (old in history(session.userId).filter { it.initialized?.channelType == "third_party" && !it.fulfilled }.takeLast(10)) {
+                try { reconcileHistoricalWeb(session, old) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { historyFailed = true }
+            }
+            if (order != null && sourcePaymentBlocksOfficial(session, order)) {
+                return@withLock !prefs.contains(session.userId)
+            }
+            if (order?.initialized?.channelType == "third_party") {
+                refreshWebLocked(session, order)
+                return@withLock !historyFailed && !prefs.contains(session.userId)
+            }
             if (order?.userCancelled == true && !order.fulfilled) {
                 finishCancelledSubscription(
                     clearPending = { clearCancelledOrder(order) },
@@ -424,7 +802,7 @@ class SubscriptionPurchaseController @Inject constructor(
                 )
                 return@withLock true
             }
-            val recoverableHistory = history(session.userId).filterNot { it.userCancelled == true }
+            val recoverableHistory = history(session.userId).filterNot { it.userCancelled == true || it.initialized?.channelType == "third_party" }
             if (order == null && recoverableHistory.none { it.orderId != null }) return@withLock true
             check(manager.connect().isSuccess)
             // A bounded pass keeps canceled attempts visible to late backend results without blocking safe new selection.

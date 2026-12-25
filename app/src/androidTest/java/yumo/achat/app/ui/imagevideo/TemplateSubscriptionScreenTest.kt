@@ -33,13 +33,13 @@ class TemplateSubscriptionScreenTest {
         }
         compose.onNodeWithText("Premium").assertDoesNotExist()
         compose.onNodeWithContentDescription("Close subscription").assertIsDisplayed()
-        compose.onNodeWithText("SUBSCRIBE").assertIsDisplayed()
+        compose.onNodeWithText("CONTINUE").assertIsDisplayed()
         // Capture the actual Compose result for comparison with the referenced Figma overlay.
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "template_subscription_overlay.png")
             .outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         compose.onNodeWithText("WEEKLY").performScrollTo().performClick()
-        compose.onNodeWithText("SUBSCRIBE").assertIsDisplayed().performClick()
+        compose.onNodeWithText("CONTINUE").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals("week", purchased) }
         compose.onNodeWithContentDescription("Close subscription").performClick()
         compose.runOnIdle { assertEquals(1, closed) }

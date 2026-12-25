@@ -43,12 +43,21 @@ import javax.inject.Singleton
     val officialSdkLaunchAccepted:Boolean = false,
     val officialUserCancelled:Boolean = false,
     val selectionReleased:Boolean = false,
+    val paymentPreference: String? = null,
+    val quoteId: String? = null,
+    val rewardQuote: PaymentRewardQuote? = null,
+    val checkoutExitReason: String? = null,
+    val fallbackRequestId: String? = null,
+    val fallbackLaunchClaimed: Boolean = false,
+    val fallbackFromOrderId: String? = null,
 ) {
     val thirdParty get() = initialized?.channelType == "third_party"
     val orderCreationUnknown get() = stage == PaymentStage.UNCERTAIN && orderId == null
     val initializationFailed get() = stage == PaymentStage.INITIALIZING && initialized == null && error != null
     // ACCESS_DENIED 只表示本客户端不得继续使用该订单，不代表服务器取消、退款或已完成。
     val locallyReleased get() = officialCheckoutReleased && initialized?.channelType == "official" && stage == PaymentStage.CLOSED
+    val needsContinuationReconciliation get() = fallbackLaunchClaimed && paymentPreference == "third_party" &&
+        stage !in setOf(PaymentStage.SUCCESS, PaymentStage.ACCESS_DENIED)
     val unresolved get() = productType != "membership" && !locallyReleased && stage !in setOf(
         PaymentStage.SUCCESS,
         PaymentStage.FAILED,
@@ -117,3 +126,11 @@ fun PaymentRecord.canReleaseUnconfirmedSelection(checkoutVisible: Boolean = fals
 
 fun allowsUnconfirmedPaymentReplacement(state: PaymentViewState): Boolean =
     !state.busy && !state.storageFailed && state.record?.canReleaseUnconfirmedSelection(state.checkoutVisible) == true
+
+/** Checkout termination is distinct from pending/status transport and lifecycle facts. */
+fun PaymentRecord.canAutomaticallyContinue(reason: String): Boolean =
+    paymentPreference == "third_party" && orderId != null &&
+        checkoutExitReason !in setOf("user_cancel", "timeout") && !fallbackLaunchClaimed &&
+        !selectionReleased && !officialPurchasePending && !officialSdkLaunchAccepted &&
+        stage !in setOf(PaymentStage.AWAITING_FULFILLMENT, PaymentStage.SUCCESS, PaymentStage.ACCESS_DENIED) &&
+        reason in setOf("checkout_failed", "page_error", "unknown_error")

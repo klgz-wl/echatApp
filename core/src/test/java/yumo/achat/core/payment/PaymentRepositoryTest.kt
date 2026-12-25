@@ -19,6 +19,8 @@ class PaymentRepositoryTest {
         assertNull(paymentErrorReason("""{"error":"raw provider response"}""", Json))
     }
     private class Api : PaymentServiceApi {
+        override suspend fun options(url: String, body: PaymentOptionsRequest, session: Session): Response<PaymentEnvelope<PaymentOptions>> = error("unused")
+        override suspend fun fallback(url: String, body: PaymentFallbackRequest, session: Session): Response<PaymentEnvelope<PaymentFallbackResult>> = error("unused")
         var recovered: RecoveredPaymentOrder? = null
         var recoverProduct: String? = null
         var recoveryReviewRequired = false

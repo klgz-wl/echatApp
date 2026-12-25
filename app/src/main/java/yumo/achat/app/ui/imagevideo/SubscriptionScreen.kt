@@ -51,6 +51,8 @@ internal fun SubscriptionScreen(
     onCheckPurchase: () -> Unit = {}, onResumePurchase: () -> Unit = {},
     templateEntry: Boolean = false,
     onPlanSelected: (String) -> Unit = {},
+    paymentOptions: yumo.achat.core.payment.PaymentOptions? = null,
+    onSubscribeOfficial: (String) -> Unit = onSubscribe,
 ) {
     BackHandler(onBack = onBack)
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -69,9 +71,8 @@ internal fun SubscriptionScreen(
     val blocked = action == yumo.achat.core.billing.SubscriptionCheckoutAction.Unavailable
     val enabled = !blocked && !loading && error == null && selected != null && !purchaseBusy
     val purchaseAction: @Composable () -> Unit = {
-        Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(CutCornerShape(topStart = 12.dp, bottomEnd = 12.dp))
-            .background(Brush.horizontalGradient(if (enabled) listOf(SubscriptionCyan, Color(0xFF4F46E5), Color(0xFFFF007F)) else listOf(Color(0xFF343341), Color(0xFF343341))))
-            .clickable(enabled = enabled, role = Role.Button) {
+        PaymentChoiceActions(paymentOptions, selected?.id, enabled,
+            onPrimary = {
                 showPurchaseFeedback = true
                 feedbackProductId = if (action in setOf(yumo.achat.core.billing.SubscriptionCheckoutAction.Check,
                         yumo.achat.core.billing.SubscriptionCheckoutAction.Resume)) checkoutState?.productId ?: selected?.id else selected?.id
@@ -80,17 +81,15 @@ internal fun SubscriptionScreen(
                     yumo.achat.core.billing.SubscriptionCheckoutAction.Resume -> onResumePurchase()
                     else -> selected?.let { onSubscribe(it.id) }
                 }
-            }.padding(14.dp), contentAlignment = Alignment.Center) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(if (purchaseBusy) R.string.subscription_processing else when (action) {
-                    yumo.achat.core.billing.SubscriptionCheckoutAction.Check -> R.string.subscription_check_status
-                    yumo.achat.core.billing.SubscriptionCheckoutAction.Resume -> R.string.subscription_resume_checkout
-                    yumo.achat.core.billing.SubscriptionCheckoutAction.Unavailable -> R.string.subscription_plan_unavailable_action
-                    else -> R.string.subscription_action
-                }), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                if (!purchaseBusy) Image(painterResource(R.drawable.subscription_arrow), null, Modifier.size(16.dp))
-            }
-        }
+            },
+            onOfficial = { selected?.let { onSubscribeOfficial(it.id) } },
+            primaryLabel = if (purchaseBusy) stringResource(R.string.subscription_processing) else when (action) {
+                yumo.achat.core.billing.SubscriptionCheckoutAction.Check -> stringResource(R.string.subscription_check_status)
+                yumo.achat.core.billing.SubscriptionCheckoutAction.Resume -> stringResource(R.string.subscription_resume_checkout)
+                yumo.achat.core.billing.SubscriptionCheckoutAction.Unavailable -> stringResource(R.string.subscription_plan_unavailable_action)
+                else -> null
+            }, allowThirdParty = action == yumo.achat.core.billing.SubscriptionCheckoutAction.Buy &&
+                !(checkoutState?.activePaymentMethod == "official" && (purchaseBusy || checkoutState.hasUnresolvedOrder)))
     }
     val body: @Composable ColumnScope.() -> Unit = {
         if (!templateEntry) {
@@ -163,7 +162,7 @@ internal fun SubscriptionScreen(
         if (!templateEntry) purchaseAction()
         if (!templateEntry) {
             Spacer(Modifier.height(12.dp))
-            Text(stringResource(R.string.subscription_renewal), color = Color(0xFF94A3B8), fontSize = 11.sp, textAlign = TextAlign.Center)
+            Text(stringResource(if (paymentOptions?.thirdPartyAvailable == true) R.string.subscription_payment_methods_note else R.string.subscription_renewal), color = Color(0xFF94A3B8), fontSize = 11.sp, textAlign = TextAlign.Center)
             Text(stringResource(R.string.subscription_terms), Modifier.clickable {
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(BuildConfig.TERMS_OF_SERVICE_URL))) }
             }.padding(8.dp), color = SubscriptionCyan, fontSize = 11.sp)

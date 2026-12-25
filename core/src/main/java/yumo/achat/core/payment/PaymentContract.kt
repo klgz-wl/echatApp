@@ -19,6 +19,8 @@ import java.util.TimeZone
     @SerialName("product_id") val productId: String,
     @SerialName("request_id") val requestId: String,
     val trigger: String,
+    @SerialName("payment_preference") val paymentPreference: String? = null,
+    @SerialName("quote_id") val quoteId: String? = null,
 )
 @Serializable data class CreatedPaymentOrder(
     @SerialName("order_id") val orderId: String,
@@ -157,3 +159,30 @@ fun paymentTime(value: String?): Long? {
 }
 fun paymentTimestamp(time: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
     .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(time))
+
+@Serializable data class PaymentOptionsRequest(@SerialName("product_ids") val productIds: List<String>)
+@Serializable data class PaymentRewardQuote(
+    @SerialName("product_id") val productId: String,
+    @SerialName("official_total") val officialTotal: Long,
+    @SerialName("third_party_total") val thirdPartyTotal: Long,
+    @SerialName("third_party_extra") val thirdPartyExtra: Long,
+    @SerialName("base_coins") val baseCoins: Long,
+    @SerialName("existing_bonus") val existingBonus: Long,
+    @SerialName("membership_days") val membershipDays: Int = 0,
+    @SerialName("auto_renew") val autoRenew: Boolean = false,
+)
+@Serializable data class PaymentOptions(
+    @SerialName("third_party_available") val thirdPartyAvailable: Boolean,
+    val reason: String = "",
+    @SerialName("policy_version") val policyVersion: Long,
+    @SerialName("quote_id") val quoteId: String,
+    @SerialName("expires_at") val expiresAt: String,
+    @SerialName("bonus_bps") val bonusBps: Long,
+    val products: List<PaymentRewardQuote>,
+) {
+    fun validAt(now: Long) = quoteId.isNotBlank() && (paymentTime(expiresAt) ?: 0L) > now &&
+        bonusBps >= 0 && products.all { it.officialTotal >= 0 && it.thirdPartyTotal >= 0 && it.thirdPartyExtra >= 0 }
+}
+@Serializable data class PaymentFallbackRequest(@SerialName("request_id") val requestId: String, val reason: String)
+@Serializable data class PaymentFallbackResult(val action: String,
+    @SerialName("order_id") val orderId: String, val initialization: InitializedPayment? = null)

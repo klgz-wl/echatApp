@@ -5,6 +5,13 @@ import os, shutil, subprocess, tempfile, xml.etree.ElementTree as ET
 
 root = Path(__file__).resolve().parent.parent
 mutations = [
+    ('subscription_entry_generation', 'core/src/main/java/yumo/achat/core/billing/SubscriptionRecovery.kt',
+     'visible && captured == current', 'visible', ':core:testDebugUnitTest', '*SubscriptionThirdPartyPolicyTest',
+     'core/build/test-results/testDebugUnitTest'),
+    ('subscription_exit_suppression', 'core/src/main/java/yumo/achat/core/billing/SubscriptionRecovery.kt',
+     'channelType == "third_party" && exitReason == null && !paid &&',
+     'channelType == "third_party" && true && !paid &&',
+     ':core:testDebugUnitTest', '*SubscriptionThirdPartyPolicyTest', 'core/build/test-results/testDebugUnitTest'),
     ('preparation', 'core/src/main/java/yumo/achat/core/payment/PaymentStorage.kt',
      'PaymentStage.OFFICIAL_READY -> initialized?.channelType == "official" &&',
      'PaymentStage.OFFICIAL_READY -> false && initialized?.channelType == "official" &&',

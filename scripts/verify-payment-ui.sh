@@ -4,10 +4,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 devices=()
 while IFS= read -r serial; do devices+=("$serial"); done < <(adb devices | awk 'NR>1 && $2=="device" {print $1}')
-[[ ${#devices[@]} == 1 ]] || { echo 'Require exactly one emulator'; exit 1; }
-[[ $(adb -s "${devices[0]}" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]] || { echo 'Physical device rejected'; exit 1; }
-export ANDROID_SERIAL="${devices[0]}"
-classes='yumo.achat.app.ui.imagevideo.PaymentRecoveryUiTest,yumo.achat.app.ui.imagevideo.PaymentConfirmationScreenTest,yumo.achat.app.ui.imagevideo.SubscriptionScreenTest,yumo.achat.app.ui.live.PaymentBusyUiTest,yumo.achat.app.ui.live.PaymentPreparationUiTest,yumo.achat.app.ui.live.LiveRechargeSheetTest'
+if [[ -n "${ANDROID_SERIAL:-}" ]]; then
+  target="$ANDROID_SERIAL"
+  [[ " ${devices[*]} " == *" $target "* ]] || { echo 'Selected emulator is not connected'; exit 1; }
+else
+  [[ ${#devices[@]} == 1 ]] || { echo 'Select a dedicated emulator with ANDROID_SERIAL'; exit 1; }
+  target="${devices[0]}"
+fi
+[[ $(adb -s "${target}" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]] || { echo 'Physical device rejected'; exit 1; }
+export ANDROID_SERIAL="$target"
+classes='yumo.achat.app.ui.imagevideo.PaymentChoiceActionsTest,yumo.achat.app.ui.imagevideo.PaymentRecoveryUiTest,yumo.achat.app.ui.imagevideo.PaymentConfirmationScreenTest,yumo.achat.app.ui.imagevideo.SubscriptionScreenTest,yumo.achat.app.ui.imagevideo.TemplateSubscriptionScreenTest,yumo.achat.app.ui.live.PaymentBusyUiTest,yumo.achat.app.ui.live.PaymentPreparationUiTest,yumo.achat.app.ui.live.LiveRechargeSheetTest'
 ./gradlew --no-configuration-cache :app:connectedDevDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=$classes" --console=plain
 PAYMENT_UI_CLASSES="$classes" python3 - <<'PY'
 import os

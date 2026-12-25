@@ -19,7 +19,7 @@ class PaymentBusyUiTest {
  @Test fun livePurchaseBusyDisablesBuyButNeverBlocksClose() {
   var buys=0;var closes=0
   compose.setContent { AchatTheme { LiveRechargeSheet(listOf(LiveRechargeProductUi("pack",100,0,"$1.00")),"pack",false,true,null,null,{}, {buys++},{closes++},{}) } }
-  compose.onNodeWithText("Buy Now").assertIsNotEnabled()
+  compose.onNodeWithText("CONTINUE").assertIsNotEnabled()
   compose.onNodeWithContentDescription("Close").performClick()
   compose.runOnIdle{assertEquals(0,buys);assertEquals(1,closes)}
  }

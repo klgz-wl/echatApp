@@ -88,3 +88,12 @@ internal suspend fun finishCancelledSubscription(
     try { clearPending() } finally { release() }
     publish()
 }
+
+/** UI exit evidence and payment truth are independent. Polling/lifecycle never starts a new charge. */
+internal fun subscriptionMayContinueToOfficial(
+    channelType: String?, exitReason: String?, reason: String, paid: Boolean,
+): Boolean = channelType == "third_party" && exitReason == null && !paid &&
+    reason in setOf("checkout_failed", "page_error", "unknown_error")
+
+internal fun subscriptionPresentationCurrent(captured: Long, current: Long, visible: Boolean): Boolean =
+    visible && captured == current

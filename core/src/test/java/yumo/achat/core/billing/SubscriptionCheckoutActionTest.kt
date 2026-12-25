@@ -4,6 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SubscriptionCheckoutActionTest {
+    @Test fun timedOutWebCheckoutAllowsExplicitPaymentChoiceWithoutAutomaticContinuation() {
+        val state = SubscriptionPurchaseUiState(stage = SubscriptionPurchaseStage.Error,
+            error = "subscription_checkout_timeout", productId = "monthly", hasUnresolvedOrder = true, canChangePlan = true)
+        assertEquals(SubscriptionCheckoutAction.Buy, subscriptionCheckoutAction(state, "monthly"))
+    }
     @Test fun cancelledConfirmedEmptyOrderCanBuySelectedPlanAgain() {
         assertEquals(SubscriptionCheckoutAction.Buy, subscriptionCheckoutAction(
             SubscriptionPurchaseUiState(stage = SubscriptionPurchaseStage.Cancelled,

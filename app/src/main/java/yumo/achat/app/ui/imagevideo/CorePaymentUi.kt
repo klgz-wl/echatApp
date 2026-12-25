@@ -153,6 +153,8 @@ internal class BrowserReturnController {
 internal fun paymentIssueMessageRes(reason: String?): Int = when (reason) {
     "payment_review_required" -> R.string.top_up_payment_review_required
     "recovery_lookup_failed" -> R.string.top_up_recovery_lookup_failed
+    "linked_original_paid" -> R.string.payment_linked_original_paid
+    "quote_refresh_required" -> R.string.payment_quote_refresh_required
     "checkout_load_error" -> R.string.top_up_checkout_page_error
     "network_error" -> R.string.top_up_payment_network_error
     "card_declined" -> R.string.top_up_card_declined

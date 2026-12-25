@@ -11,6 +11,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 interface PaymentServiceApi {
+    @POST suspend fun options(@Url url: String, @Body body: PaymentOptionsRequest, @Tag session: Session): Response<PaymentEnvelope<PaymentOptions>>
+    @POST suspend fun fallback(@Url url: String, @Body body: PaymentFallbackRequest, @Tag session: Session): Response<PaymentEnvelope<PaymentFallbackResult>>
     @GET suspend fun recover(@Url url: String, @Query("product_id") productId: String?, @Tag session: Session): Response<PaymentEnvelope<RecoveredPaymentData>>
     @POST suspend fun createOrder(@Url url: String, @Body body: CreatePaymentOrderRequest, @Tag session: Session): Response<PaymentEnvelope<CreatedPaymentOrder>>
     @POST suspend fun close(@Url url: String, @Tag session: Session): Response<PaymentEnvelope<PaymentOrderStatus>>
@@ -19,6 +21,10 @@ interface PaymentServiceApi {
     @POST suspend fun event(@Url url: String, @Body body: PaymentClientEvent, @Tag session: Session): Response<PaymentEnvelope<PaymentEventReceipt>>
 }
 interface PaymentRepository {
+    suspend fun options(productIds: List<String>, session: Session): PaymentOptions = throw PaymentFailure.Unavailable
+    suspend fun fallback(orderId: String, requestId: String, reason: String, session: Session): PaymentFallbackResult = throw PaymentFailure.Unavailable
+    suspend fun createOrderWithChoice(productId: String, requestId: String, trigger: String?, preference: String, quoteId: String?, session: Session): PaymentBusinessOrder =
+        createOrderWithTrigger(productId, requestId, trigger, session)
     suspend fun recover(productId: String, session: Session): RecoveredPaymentOrder?
     suspend fun createOrder(productId: String, requestId: String, session: Session): PaymentBusinessOrder
     suspend fun createOrderWithTrigger(productId: String, requestId: String, trigger: String?, session: Session): PaymentBusinessOrder =
@@ -33,7 +39,7 @@ interface PaymentRepository {
 internal fun paymentErrorReason(body: String, json: Json): String? = runCatching {
     val value = json.parseToJsonElement(body).jsonObject["error"] as? JsonPrimitive
     value?.content?.takeIf { it in setOf("PAYMENT_INITIALIZATION_IN_PROGRESS", "PAYMENT_ORDER_NOT_INITIALIZABLE",
-        "PAYMENT_CHANNEL_UNAVAILABLE", "PAYMENT_PRODUCT_UNAVAILABLE", "PAYMENT_RECOVERY_REQUIRES_REVIEW", "missing authorization token", "invalid authorization token", "payment order forbidden") }
+        "PAYMENT_CHANNEL_UNAVAILABLE", "PAYMENT_PRODUCT_UNAVAILABLE", "PAYMENT_QUOTE_REFRESH_REQUIRED", "PAYMENT_ORDER_REQUEST_CONFLICT", "PAYMENT_PAID_AWAITING_FULFILLMENT", "PAYMENT_RECOVERY_REQUIRES_REVIEW", "missing authorization token", "invalid authorization token", "payment order forbidden") }
 }.getOrNull()
 
 @Singleton
@@ -54,6 +60,19 @@ class ApiPaymentRepository @Inject constructor(private val api: PaymentServiceAp
         }
         return response.body()?.requireData() ?: throw PaymentFailure.InvalidResponse
     }
+    override suspend fun options(productIds: List<String>, session: Session): PaymentOptions {
+        owner(session)
+        return read(api.options(url("options"), PaymentOptionsRequest(productIds), session), session).also {
+            if (!it.validAt(System.currentTimeMillis()) || it.products.map { product -> product.productId }.toSet() != productIds.toSet()) throw PaymentFailure.InvalidResponse
+        }
+    }
+    override suspend fun fallback(orderId: String, requestId: String, reason: String, session: Session): PaymentFallbackResult {
+        owner(session)
+        return read(api.fallback(url("${id(orderId)}/fallback"), PaymentFallbackRequest(requestId, reason), session), session).also {
+            if (it.action !in setOf("no_fallback", "paid_awaiting_fulfillment", "official")) throw PaymentFailure.InvalidResponse
+            if (it.action == "official" && (it.orderId.isBlank() || it.initialization?.validate(it.orderId)?.channelType != "official")) throw PaymentFailure.InvalidResponse
+        }
+    }
     override suspend fun recover(productId: String, session: Session): RecoveredPaymentOrder? {
         owner(session)
         val data = try {
@@ -72,12 +91,16 @@ class ApiPaymentRepository @Inject constructor(private val api: PaymentServiceAp
     override suspend fun createOrder(productId: String, requestId: String, session: Session): PaymentBusinessOrder =
         createOrderWithTrigger(productId, requestId, null, session)
 
-    override suspend fun createOrderWithTrigger(productId: String, requestId: String, trigger: String?, session: Session): PaymentBusinessOrder {
+    override suspend fun createOrderWithTrigger(productId: String, requestId: String, trigger: String?, session: Session): PaymentBusinessOrder =
+        createOrderWithChoiceInternal(productId, requestId, trigger, null, null, session)
+    override suspend fun createOrderWithChoice(productId: String, requestId: String, trigger: String?, preference: String, quoteId: String?, session: Session): PaymentBusinessOrder =
+        createOrderWithChoiceInternal(productId, requestId, trigger, preference, quoteId, session)
+    private suspend fun createOrderWithChoiceInternal(productId: String, requestId: String, trigger: String?, preference: String?, quoteId: String?, session: Session): PaymentBusinessOrder {
         owner(session)
         if (runCatching { java.util.UUID.fromString(requestId).toString() == requestId }.getOrDefault(false).not())
             throw PaymentFailure.InvalidResponse
         val order = read(api.createOrder(url("orders"), CreatePaymentOrderRequest(productId, requestId,
-            (trigger ?: billingConfiguration.defaultTrigger).trim().take(64).ifBlank { "manual" }), session), session)
+            (trigger ?: billingConfiguration.defaultTrigger).trim().take(64).ifBlank { "manual" }, preference, quoteId), session), session)
         if (order.orderId.isBlank() || order.productId != productId || order.status !in setOf("pending", "paid", "failed", "cancelled", "expired") ||
             order.obfuscatedAccountId != session.userId || order.obfuscatedProfileId != order.orderId)
             throw PaymentFailure.InvalidResponse

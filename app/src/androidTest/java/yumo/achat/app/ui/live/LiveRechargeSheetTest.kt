@@ -45,7 +45,7 @@ class LiveRechargeSheetTest {
   compose.runOnIdle {assertEquals("p4",selected.value);assertEquals(0,purchases)}
   compose.onNodeWithText("Show fewer packages").performClick()
   compose.onNodeWithText("USD 4.99").assertIsDisplayed()
-  compose.onNodeWithText("Buy Now").performClick()
+  compose.onNodeWithText("CONTINUE").performClick()
   compose.runOnIdle {assertEquals(1,purchases)}
  }
  @Test fun lockedPendingOrderRetainsCheckActionAndClose() {

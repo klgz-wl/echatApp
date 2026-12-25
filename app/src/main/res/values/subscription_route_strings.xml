@@ -28,4 +28,8 @@
     <string name="subscription_purchase_retry_error">Checkout could not be opened. Please try again.</string>
     <string name="subscription_order_creation_unknown">The order result is not confirmed yet. No payment has been opened. Please check again later or contact support.</string>
     <string name="subscription_play_plan_unavailable">This plan is not available in Google Play. Please choose another plan.</string>
+    <string name="subscription_non_renewing_duration">%1$d days, no automatic renewal</string>
+    <string name="subscription_payment_methods_note">Third-party membership does not renew automatically. Google Play subscriptions renew according to the selected plan.</string>
+    <string name="subscription_checkout_timeout">Checkout timed out. You can choose a payment method again.</string>
+    <string name="subscription_quote_updated">Your payment options have been refreshed. Please review them and continue.</string>
 </resources>

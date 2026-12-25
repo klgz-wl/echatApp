@@ -53,7 +53,7 @@ class PurchaseRouter @Inject constructor(private val dispatcher: PurchaseFlowDis
         }
     }
 
-    fun buy(activity: Activity, product: CoinProduct, source: String, isPresentationValid: () -> Boolean = { true }) {
+    fun buy(activity: Activity, product: CoinProduct, source: String, preference: String? = null, quote: PaymentOptions? = null, isPresentationValid: () -> Boolean = { true }) {
         if (!isPresentationValid()) return
         val session = sessions.current ?: return
         val payment=payments.state.value.takeIf { it.epoch==session.epoch && (it.record==null||it.record.userId==session.userId) }
@@ -76,10 +76,18 @@ class PurchaseRouter @Inject constructor(private val dispatcher: PurchaseFlowDis
             action()
         }
         dispatcher.dispatch(scope,
-            service={executeCurrent { service.buy(product,source) }},
+            service={executeCurrent { service.buy(product,source,preference,quote,isPresentationValid) }},
             legacy={executeCurrent { legacy.buy(activity,product,source,isPresentationValid) }})
     }
 
+    suspend fun manualOfficialPaymentAwait(key: String, epoch: String, isPresentationValid: () -> Boolean) {
+        dispatcher.resumeOwnedOrder {
+            val session=sessions.current?.takeIf { it.epoch==epoch } ?: return@resumeOwnedOrder
+            val purchase=purchases.state.value.takeIf { it.epoch==epoch } ?: CoinPurchaseState(epoch=epoch)
+            if (!isPresentationValid() || blocksTopUpPurchase(purchase,payments.state.value,session.userId)) return@resumeOwnedOrder
+            payments.engine.manualOfficialContinuation(key,epoch,isPresentationValid)
+        }
+    }
     /** A fresh explicit click may continue the original READY order; no new order is created. */
     suspend fun resumeOfficialPaymentAwait(activity:Activity,key:String,epoch:String,isPresentationValid:()->Boolean) {
         dispatcher.resumeOwnedOrder {

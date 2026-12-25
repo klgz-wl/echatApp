@@ -163,6 +163,7 @@ class PaymentCoordinator @Inject constructor(val engine: PaymentEngine, private 
             engine.releaseClosedOfficial(key,hasStorePurchase=false,querySucceeded=true,expectedEpoch=epoch)
         }
     }
+    fun externalCheckoutReturned(key: String) { scope.launch { engine.externalCheckoutReturned(key) } }
     fun close(key: String) { scope.launch { engine.close(key) } }
     fun opened(key: String) { scope.launch { engine.opened(key) } }
     fun poll(key: String) { scope.launch { engine.poll(key) } }

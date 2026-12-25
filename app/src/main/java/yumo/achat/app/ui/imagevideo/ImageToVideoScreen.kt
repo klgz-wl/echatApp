@@ -1884,6 +1884,7 @@ private fun ImageToVideoHomeScreen(
             if (event == Lifecycle.Event.ON_PAUSE) topUpPaymentController.onHostPaused()
             if (event == Lifecycle.Event.ON_RESUME) {
                 topUpPaymentController.onHostResumed()
+                externalCheckoutActive = false
                 subscriptionRefreshRevision++
             }
         }
@@ -2086,6 +2087,9 @@ private fun ImageToVideoHomeScreen(
                         onPreparePayment = {
                             (localContext as? Activity)?.let { topUpPaymentController.prepare(it, topUpEntrySource) }
                         },
+                        paymentOptions = topUpPaymentController.paymentOptions,
+                        paymentOptionsLoading = topUpPaymentController.optionsLoading,
+                        onPrepareOfficial = { (localContext as? Activity)?.let { topUpPaymentController.prepare(it, topUpEntrySource, official=true) } },
                         onTopUpRetry = { topUpRefreshSerial += 1 },
                         onBalanceClick = ::navigateFromBalanceBadge,
                         edgeHint = templateEdgeHint,
@@ -2290,6 +2294,10 @@ private fun ImageToVideoHomeScreen(
                     } ?: context.getString(R.string.live_request_error)
                     else -> null
                 }, onSelect = topUpPaymentController::selectProduct,
+                paymentOptions = topUpPaymentController.paymentOptions,
+                optionsLoading = topUpPaymentController.optionsLoading,
+                onOfficial = { (localContext as? Activity)?.let { topUpPaymentController.prepare(it,"live_gift", official=true) } },
+                allowThirdParty = topUpPaymentController.state !is TopUpPurchaseState.OfficialReady,
                 onBuy = { (localContext as? Activity)?.let { topUpPaymentController.prepare(it,"live_gift") } },
                 onClose = {
                     liveSheetId?.let(topUpPaymentController::revokeLivePresentation); liveSheetId = null
@@ -2369,6 +2377,9 @@ private fun TemplateBrowserScreen(
     onProductSelect: (String) -> Unit,
     onPreparePayment: () -> Unit,
     onTopUpRetry: () -> Unit,
+    paymentOptions: yumo.achat.core.payment.PaymentOptions? = null,
+    paymentOptionsLoading: Boolean = false,
+    onPrepareOfficial: () -> Unit = onPreparePayment,
     onBalanceClick: () -> Unit,
     edgeHint: TransientMessage?,
     onEdgeHintDismiss: (Long) -> Unit,
@@ -2401,6 +2412,9 @@ private fun TemplateBrowserScreen(
             onProductSelect = onProductSelect,
             onPreparePayment = onPreparePayment,
             onRetry = onTopUpRetry,
+            paymentOptions = paymentOptions,
+            paymentOptionsLoading = paymentOptionsLoading,
+            onPrepareOfficial = onPrepareOfficial,
             onNavigationSelect = onNavigationSelect,
         )
         return
@@ -4499,6 +4513,9 @@ internal fun TopUpScreen(
     onNavigationSelect: (Int) -> Unit,
     purchaseOperationBusy: Boolean = false,
     canResumeOfficialReady: Boolean = false,
+    paymentOptions: yumo.achat.core.payment.PaymentOptions? = null,
+    paymentOptionsLoading: Boolean = false,
+    onPrepareOfficial: () -> Unit = onPreparePayment,
 ) {
     val catalog = state.catalog
     val packs = catalog?.products.orEmpty().filter { it.canDisplayForPurchase(catalog?.userInfo) }.mapIndexed { index, product ->
@@ -4605,8 +4622,11 @@ internal fun TopUpScreen(
                         val readyOfficial = (purchaseState as? TopUpPurchaseState.OfficialReady)?.record
                             ?.let { !it.officialLaunchRequiresUserAction } == true
                         val isReady = ((readyOfficial && !canResumeOfficialReady) || purchaseState is TopUpPurchaseState.ThirdPartyReady) && !terminalCheckout
-                        StartChatButton(
-                            label = when {
+                        PaymentChoiceActions(
+                            options = paymentOptions, productId = selectedProductId,
+                            onOfficial = onPrepareOfficial,
+                            allowThirdParty = purchaseState !is TopUpPurchaseState.OfficialReady,
+                            primaryLabel = when {
                                 isPreparing || isReconciling -> stringResource(R.string.top_up_preparing)
                                 awaitingConfirmation -> stringResource(R.string.top_up_check_payment_status)
                                 isReady -> stringResource(R.string.top_up_ready)
@@ -4614,10 +4634,10 @@ internal fun TopUpScreen(
                                     stringResource(checkoutState.actionRes)
                                 purchaseState is TopUpPurchaseState.Error || terminalCheckout ->
                                     stringResource(R.string.top_up_try_again)
-                                else -> stringResource(R.string.top_up_continue)
+                                else -> null
                             },
-                            enabled = !isPreparing && !isReady && !isReconciling,
-                            onClick = onPreparePayment,
+                            enabled = !isPreparing && !isReady && !isReconciling && !paymentOptionsLoading,
+                            onPrimary = onPreparePayment,
                         )
                         Spacer(Modifier.height(2.dp))
                     }

@@ -18,7 +18,7 @@ class LiveSubscriptionCheckoutTest {
         compose.onNodeWithText("VIP").performClick()
         compose.waitUntil(45_000) { compose.onAllNodesWithText("WEEKLY").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("WEEKLY").performScrollTo().performClick()
-        compose.onNodeWithText("SUBSCRIBE").performScrollTo().performClick()
+        compose.onNodeWithText("CONTINUE").performScrollTo().performClick()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         var storeWindow = false
         val deadline = System.nanoTime() + 30_000_000_000L

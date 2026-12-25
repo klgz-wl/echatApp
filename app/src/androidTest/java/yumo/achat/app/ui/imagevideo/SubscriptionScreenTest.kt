@@ -24,6 +24,38 @@ class SubscriptionScreenTest {
         SubscriptionPlan("week", "WEEKLY", "$3.00"),
     )
 
+    @Test fun thirdPartyAndIapActionsKeepSelectedPlanAndQuotedRewards() {
+        var thirdParty: String? = null
+        var official: String? = null
+        val options = yumo.achat.core.payment.PaymentOptions(true, policyVersion = 2,
+            quoteId = "quote", expiresAt = "2099-01-01T00:00:00Z", bonusBps = 2000,
+            products = plans.map { yumo.achat.core.payment.PaymentRewardQuote(it.id, 100, 120, 20, 100, 0, 30) })
+        composeRule.setContent {
+            AchatTheme { SubscriptionScreen(plans, false, null, {}, {}, { thirdParty = it },
+                paymentOptions = options, onSubscribeOfficial = { official = it }) }
+        }
+        composeRule.onNodeWithText("Continue with IAP").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals("month", official); assertEquals(null, thirdParty) }
+        composeRule.onNodeWithText("WEEKLY").performScrollTo().performClick()
+        composeRule.onNodeWithText("Continue · +20%").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals("week", thirdParty) }
+    }
+
+    @Test fun officialPreparationDoesNotPromiseThirdPartyBonus() {
+        val options = yumo.achat.core.payment.PaymentOptions(true, policyVersion = 2, quoteId = "quote",
+            expiresAt = "2099-01-01T00:00:00Z", bonusBps = 2000,
+            products = plans.map { yumo.achat.core.payment.PaymentRewardQuote(it.id, 100, 120, 20, 100, 0, 30) })
+        composeRule.setContent {
+            AchatTheme { SubscriptionScreen(plans, false, null, {}, {}, {}, paymentOptions = options,
+                purchaseBusy = true, checkoutState = yumo.achat.core.billing.SubscriptionPurchaseUiState(
+                    stage = yumo.achat.core.billing.SubscriptionPurchaseStage.Purchasing,
+                    hasUnresolvedOrder = true, activePaymentMethod = "official")) }
+        }
+        composeRule.onNodeWithText("Continue · +20%").assertDoesNotExist()
+        composeRule.onNodeWithText("Continue with IAP").assertDoesNotExist()
+        composeRule.onNodeWithText("PROCESSING…").performScrollTo().assertIsNotEnabled()
+    }
+
     @Test fun switchingPlanClearsPreviousResultAndIgnoresLateOldPlanMessage() {
         var message by mutableStateOf("Monthly is already owned")
         var resultProduct by mutableStateOf("month")
@@ -39,7 +71,7 @@ class SubscriptionScreenTest {
         composeRule.onNodeWithText("Monthly is already owned").assertDoesNotExist()
         composeRule.runOnIdle { message = "Late result for monthly" }
         composeRule.onNodeWithText("Late result for monthly").assertDoesNotExist()
-        composeRule.onNodeWithText("SUBSCRIBE").performScrollTo().performClick()
+        composeRule.onNodeWithText("CONTINUE").performScrollTo().performClick()
         composeRule.onNodeWithText("New result for week").performScrollTo().assertIsDisplayed()
     }
 
@@ -50,13 +82,13 @@ class SubscriptionScreenTest {
                 checkoutState = yumo.achat.core.billing.SubscriptionPurchaseUiState(
                     stage = yumo.achat.core.billing.SubscriptionPurchaseStage.Success, productId = "month")) }
         }
-        composeRule.onNodeWithText("SUBSCRIBE").performScrollTo().performClick()
+        composeRule.onNodeWithText("CONTINUE").performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals("month", requested) }
         composeRule.onNodeWithText("WEEKLY").performScrollTo().performClick().assertIsSelected()
-        composeRule.onNodeWithText("SUBSCRIBE").performScrollTo().performClick()
+        composeRule.onNodeWithText("CONTINUE").performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals("week", requested) }
         composeRule.onNodeWithText("MONTHLY").performScrollTo().performClick()
-        composeRule.onNodeWithText("SUBSCRIBE").performScrollTo().performClick()
+        composeRule.onNodeWithText("CONTINUE").performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals("month", requested) }
     }
 
@@ -70,7 +102,7 @@ class SubscriptionScreenTest {
         composeRule.onNodeWithText("YEARLY").performScrollTo().performClick().assertIsSelected()
         composeRule.onNodeWithText("PROCESSING…").performScrollTo().assertIsNotEnabled()
         composeRule.runOnIdle { closing = false }
-        composeRule.onNodeWithText("SUBSCRIBE").performScrollTo().performClick()
+        composeRule.onNodeWithText("CONTINUE").performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals("year", requested) }
     }
 
@@ -81,7 +113,7 @@ class SubscriptionScreenTest {
         }
         composeRule.onNodeWithText("MONTHLY").performScrollTo().assertIsSelected()
         composeRule.onNodeWithText("WEEKLY").performScrollTo().performClick()
-        composeRule.onNodeWithText("SUBSCRIBE").performScrollTo().performClick()
+        composeRule.onNodeWithText("CONTINUE").performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals("week", requested) }
     }
 
@@ -92,13 +124,13 @@ class SubscriptionScreenTest {
         composeRule.setContent {
             AchatTheme { SubscriptionScreen(emptyList(), loading, error, { retries++ }, {}, {}) }
         }
-        composeRule.onNodeWithText("SUBSCRIBE").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithText("CONTINUE").performScrollTo().assertIsNotEnabled()
         composeRule.runOnIdle { loading = false; error = "Network unavailable" }
         composeRule.onNodeWithText("Network unavailable").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Retry").performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals(1, retries); error = null }
         composeRule.onNodeWithText("Subscriptions are currently unavailable.").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("SUBSCRIBE").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithText("CONTINUE").performScrollTo().assertIsNotEnabled()
     }
 
     @Test fun backReturnsToMeAndBusyPurchaseDisablesAction() {

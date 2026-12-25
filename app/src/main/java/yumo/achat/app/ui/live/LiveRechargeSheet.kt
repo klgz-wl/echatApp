@@ -36,7 +36,9 @@ import yumo.achat.app.ui.theme.*
 internal fun LiveRechargeSheet(products: List<LiveRechargeProductUi>, selectedId: String?, loading: Boolean,
     busy: Boolean, error: String?, status: String?, onSelect: (String) -> Unit, onBuy: () -> Unit,
     onClose: () -> Unit, onRetry: () -> Unit, selectionLocked: Boolean = false, checkStatus: Boolean = false,
-    checkoutVisible: Boolean = false) {
+    checkoutVisible: Boolean = false,
+    paymentOptions: yumo.achat.core.payment.PaymentOptions? = null, optionsLoading: Boolean = false,
+    onOfficial: () -> Unit = onBuy, allowThirdParty: Boolean = true) {
     val shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
     val cyan = Color(0xFF00F2FE)
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -108,16 +110,13 @@ internal fun LiveRechargeSheet(products: List<LiveRechargeProductUi>, selectedId
                 Spacer(Modifier.width(6.dp))
                 Icon(painterResource(R.drawable.ic_live_recharge_expand), null, Modifier.size(14.dp).rotate(if (expanded) 180f else 0f), tint = Color(0xFF94A3B8))
             }
-            Button(onClick = onBuy, enabled = !busy && (checkStatus || (!loading && error == null && products.any { it.id == selectedId })),
-                shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, Color(0x66F9A8D4)),
-                modifier = Modifier.fillMaxWidth().height(52.dp)
-                    .shadow(10.dp, RoundedCornerShape(16.dp), ambientColor = LiveRoomPink.copy(alpha = .5f), spotColor = LiveRoomPurple.copy(alpha = .5f))
-                    .background(Brush.horizontalGradient(listOf(Color(0xFFAB28D6), Color(0xFFE024C3), Color(0xFF7928CA))), RoundedCornerShape(16.dp)),
-                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, disabledContainerColor = Color.Black.copy(alpha = .5f))) {
-                Text(stringResource(if (checkStatus) R.string.top_up_check_payment_status else R.string.live_buy), color = Color.White,
-                    fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-                if (!checkStatus) { Spacer(Modifier.width(8.dp)); Icon(painterResource(R.drawable.ic_live_recharge_arrow), null, Modifier.size(16.dp), tint = Color.White) }
-            }
+            yumo.achat.app.ui.imagevideo.PaymentChoiceActions(
+                options = paymentOptions, productId = selectedId,
+                enabled = !busy && !optionsLoading && (checkStatus || (!loading && error == null && products.any { it.id == selectedId })),
+                onPrimary = onBuy, onOfficial = onOfficial,
+                primaryLabel = if (checkStatus) stringResource(R.string.top_up_check_payment_status) else null,
+                allowThirdParty = allowThirdParty && !checkStatus,
+            )
         }
     }
 }

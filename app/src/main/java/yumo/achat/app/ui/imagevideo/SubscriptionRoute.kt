@@ -1,6 +1,10 @@
 package yumo.achat.app.ui.imagevideo
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.Box
+import kotlinx.coroutines.delay
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.*
@@ -32,7 +36,10 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
     var error by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var planToast by remember { mutableStateOf<Toast?>(null) }
-    DisposableEffect(Unit) { onDispose { planToast?.cancel() } }
+    DisposableEffect(viewModel) {
+        viewModel.purchases.setEntryVisible(true)
+        onDispose { planToast?.cancel(); viewModel.purchases.setEntryVisible(false) }
+    }
     BackHandler(onBack = onBack)
     DisposableEffect(lifecycle, viewModel) {
         var paused = false
@@ -54,6 +61,7 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
             products = subscriptionProducts(repository.membershipCatalog().products)
             loading = false
             if (products.isNotEmpty()) {
+                viewModel.purchases.loadPaymentOptions(products.map { it.id })
                 try {
                     viewModel.purchases.queryProducts(products.map { it.officialProductId })
                 }
@@ -66,7 +74,7 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         } finally { loading = false }
     }
     val busy = payment.stage in setOf(SubscriptionPurchaseStage.Loading, SubscriptionPurchaseStage.Purchasing,
-        SubscriptionPurchaseStage.Pending, SubscriptionPurchaseStage.AwaitingFulfillment, SubscriptionPurchaseStage.Closing)
+        SubscriptionPurchaseStage.Pending, SubscriptionPurchaseStage.AwaitingFulfillment, SubscriptionPurchaseStage.Closing, SubscriptionPurchaseStage.Checkout)
     val plans = products.map { product ->
         val playProduct = payment.products.firstOrNull { it.id == product.officialProductId }
         val quote = playProduct?.let { subscriptionOfferForProduct(it, product.value)?.pricingPhases?.singleOrNull() }
@@ -78,8 +86,10 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
             else -> R.string.subscription_days
         }, product.value)
         SubscriptionPlan(product.id, title,
-            quote?.priceFormatted ?: formatStoreMoney(product.price, product.currency, locale),
-            resources.getString(when (period) {
+            if (payment.paymentOptions?.thirdPartyAvailable == true) formatStoreMoney(product.price, product.currency, locale)
+            else quote?.priceFormatted ?: formatStoreMoney(product.price, product.currency, locale),
+            if (payment.paymentOptions?.thirdPartyAvailable == true) resources.getString(R.string.subscription_non_renewing_duration, product.value)
+            else resources.getString(when (period) {
                 "P1W" -> R.string.subscription_renews_weekly
                 "P1M" -> R.string.subscription_renews_monthly
                 "P3M" -> R.string.subscription_renews_quarterly
@@ -93,6 +103,8 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         SubscriptionPurchaseStage.Pending -> resources.getString(R.string.subscription_purchase_pending)
         SubscriptionPurchaseStage.AwaitingFulfillment -> resources.getString(R.string.subscription_purchase_verifying)
         SubscriptionPurchaseStage.Error -> when {
+            payment.error == "subscription_quote_updated" -> resources.getString(R.string.subscription_quote_updated)
+            payment.error == "subscription_checkout_timeout" -> resources.getString(R.string.subscription_checkout_timeout)
             payment.error == "subscription_product_unavailable" -> resources.getString(R.string.subscription_account_product_unavailable)
             payment.error == "subscription_order_creation_unknown" -> resources.getString(R.string.subscription_order_creation_unknown)
             payment.error == "subscription_already_owned" -> resources.getString(R.string.subscription_already_owned)
@@ -104,13 +116,22 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         SubscriptionPurchaseStage.Cancelled, SubscriptionPurchaseStage.Closing -> resources.getString(R.string.subscription_purchase_cancelled)
         else -> null
     }
-    fun purchasePlan(id: String) {
+    fun purchasePlan(id: String, officialOnly: Boolean = false) {
+        val options = payment.paymentOptions
+        if (options != null && !options.validAt(System.currentTimeMillis())) {
+            viewModel.refreshOptions(products.map { it.id })
+            planToast?.cancel()
+            planToast = Toast.makeText(context, resources.getString(R.string.subscription_quote_updated), Toast.LENGTH_SHORT).also { it.show() }
+            return
+        }
         val product = products.firstOrNull { it.id == id }
         val playProduct = product?.let { p -> payment.products.firstOrNull { it.id == p.officialProductId } }
         val offer = if (product != null && playProduct != null) subscriptionOfferForProduct(playProduct, product.value) else null
         val activity = context as? Activity
-        if (product != null && offer != null && activity != null) {
-            viewModel.buy(activity, product.id, product.officialProductId, offer.pricingPhases.single().billingPeriod, trigger, isVip)
+        val useThirdParty = !officialOnly && options?.thirdPartyAvailable == true
+        if (product != null && (offer != null || useThirdParty) && activity != null) {
+            viewModel.buy(activity, product.id, product.officialProductId, offer?.pricingPhases?.single()?.billingPeriod ?: (subscriptionBillingPeriod(product.value) ?: "P${product.value}D"), trigger, isVip,
+                if (useThirdParty) "third_party" else "official", options?.quoteId)
         } else {
             val messageRes = if (product == null || offer == null) R.string.subscription_play_plan_unavailable
                 else R.string.subscription_purchase_retry_error
@@ -118,6 +139,25 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
             planToast = Toast.makeText(context, resources.getString(messageRes), Toast.LENGTH_SHORT).also { it.show() }
         }
     }
+    val web = payment.thirdPartyCheckout
+    LaunchedEffect(web?.key) {
+        val record = web ?: return@LaunchedEffect
+        val activity = context as? Activity ?: return@LaunchedEffect
+        if (record.initialized?.openMode == "external_browser") {
+            try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(record.initialized?.paymentUrl))) }
+            catch (_: Exception) { viewModel.failed(activity); return@LaunchedEffect }
+        }
+        while (true) {
+            val deadline = record.checkoutDeadline
+            if (deadline != null && deadline <= System.currentTimeMillis()) {
+                viewModel.purchases.dismissThirdParty("timeout")
+                break
+            }
+            delay((record.initialized?.queryIntervalSeconds?.toLong() ?: 3L).coerceAtLeast(2L) * 1000)
+            viewModel.purchases.refreshThirdParty(activity)
+        }
+    }
+    Box {
     SubscriptionScreen(plans, loading, error, onRetry = { revision++ }, onBack = onBack,
         purchaseBusy = busy,
         planSelectionEnabled = payment.stage != SubscriptionPurchaseStage.Purchasing,
@@ -126,6 +166,19 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         templateEntry = templateEntry,
         onPlanSelected = { planToast?.cancel(); planToast = null },
         onCheckPurchase = viewModel::restore,
-        onResumePurchase = { payment.productId?.let(::purchasePlan) },
-        onSubscribe = ::purchasePlan)
+        onResumePurchase = { (context as? Activity)?.let(viewModel::resume) },
+        onSubscribe = { purchasePlan(it) },
+        paymentOptions = payment.paymentOptions,
+        onSubscribeOfficial = { purchasePlan(it, officialOnly = true) })
+    if (web?.initialized?.openMode == "webview") {
+        ThirdPartyCheckoutOverlay(TopUpPurchaseState.ThirdPartyReady(web),
+            onLoaded = { url, _ -> viewModel.purchases.recordThirdPartyEvent("page_loaded", url) },
+            onError = { url, _ ->
+                viewModel.purchases.recordThirdPartyEvent("page_load_error", url)
+                (context as? Activity)?.let(viewModel::failed)
+            },
+            onClose = { viewModel.purchases.dismissThirdParty("user_cancel") },
+            onRetry = {}, onExpired = { viewModel.purchases.dismissThirdParty("timeout") })
+    }
+    }
 }

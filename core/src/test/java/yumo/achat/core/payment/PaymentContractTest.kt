@@ -40,4 +40,15 @@ class PaymentContractTest {
         assertEquals(60, config.duration(60))
         try { PaymentEnvelope<String>("bad", 1).requireData(); fail() } catch (_: PaymentFailure.InvalidResponse) { }
     }
+
+    @Test fun explicitChoiceWireContainsQuoteIdentityAndNeverClientRewardOverrides() {
+        val encoded=json.encodeToString(CreatePaymentOrderRequest("product","request","live_gift","third_party","quote"))
+        assertTrue(encoded.contains("\"payment_preference\":\"third_party\""))
+        assertTrue(encoded.contains("\"quote_id\":\"quote\""))
+        assertFalse(encoded.contains("amount"));assertFalse(encoded.contains("channel_code"))
+        val quote=json.decodeFromString<PaymentOptions>("""{"third_party_available":true,"policy_version":3,"quote_id":"quote","expires_at":"2099-01-01T00:00:00Z","bonus_bps":2000,"products":[{"product_id":"product","official_total":150,"third_party_total":170,"third_party_extra":20,"base_coins":100,"existing_bonus":50,"membership_days":0,"auto_renew":false}]}""")
+        assertTrue(quote.validAt(1))
+        assertEquals(170L,quote.products.single().thirdPartyTotal)
+        assertFalse(quote.copy(expiresAt="2000-01-01T00:00:00Z").validAt(System.currentTimeMillis()))
+    }
 }
