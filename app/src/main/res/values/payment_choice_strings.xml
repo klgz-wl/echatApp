@@ -1,6 +1,6 @@
 <resources>
-    <string name="payment_continue_bonus">Continue · +%1$s%%</string>
-    <string name="payment_continue_iap">Continue with IAP</string>
+    <string name="payment_bonus_badge">+%1$s%% Coins</string>
+    <string name="payment_continue_iap">CONTINUE WITH IAP</string>
     <string name="payment_third_party_rewards">You receive %1$d diamonds</string>
     <string name="payment_official_rewards">Google Play: %1$d diamonds</string>
     <string name="payment_quote_refresh_required">Payment options changed. Review the updated rewards and try again.</string>

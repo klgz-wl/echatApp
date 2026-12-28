@@ -6,6 +6,19 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.assertEquals
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import yumo.achat.core.payment.*
 
 class PaymentChoiceActionsTest {
@@ -17,21 +30,24 @@ class PaymentChoiceActionsTest {
         compose.setContent { MaterialTheme { PaymentChoiceActions(options,"coins",true,{third++},{official++}) } }
         compose.onNodeWithText("You receive 170 diamonds").assertIsDisplayed()
         compose.onNodeWithText("Google Play: 150 diamonds").assertIsDisplayed()
-        compose.onNodeWithText("Continue · +20%").performClick()
-        compose.onNodeWithText("Continue with IAP").performClick()
+        compose.onNodeWithTag("payment-bonus-badge").assertTextEquals("+20% Coins").assertIsDisplayed()
+        compose.onNodeWithText("CONTINUE · +20%").assertDoesNotExist()
+        compose.onNodeWithText("CONTINUE").performClick()
+        compose.onNodeWithText("CONTINUE WITH IAP").performClick()
         compose.runOnIdle { assertEquals(1,third);assertEquals(1,official) }
     }
     @Test fun officialContinuationShowsOnlyOfficialRewardsAndBusyDisablesBoth() {
         compose.setContent { MaterialTheme { PaymentChoiceActions(options,"coins",false,{}, {},allowThirdParty=false) } }
         compose.onNodeWithText("Google Play: 150 diamonds").assertIsDisplayed()
         compose.onNodeWithText("You receive 170 diamonds").assertDoesNotExist()
-        compose.onNodeWithText("Continue with IAP").assertDoesNotExist()
+        compose.onNodeWithText("CONTINUE WITH IAP").assertDoesNotExist()
+        compose.onNodeWithTag("payment-bonus-badge").assertDoesNotExist()
         compose.onNodeWithText("CONTINUE").assertIsNotEnabled()
     }
     @Test fun dualButtonsCannotLaunchWhileBusy() {
         compose.setContent { MaterialTheme { PaymentChoiceActions(options,"coins",false,{}, {}) } }
-        compose.onNodeWithText("Continue · +20%").assertIsNotEnabled()
-        compose.onNodeWithText("Continue with IAP").assertIsNotEnabled()
+        compose.onNodeWithText("CONTINUE").assertIsNotEnabled()
+        compose.onNodeWithText("CONTINUE WITH IAP").assertIsNotEnabled()
     }
 
     @Test fun fullTopupUsesTheSharedQuoteAndOfficialAction() {
@@ -45,8 +61,8 @@ class PaymentChoiceActionsTest {
                 onRetry={},onNavigationSelect={},paymentOptions=options,onPrepareOfficial={official++})
         } }
         compose.onNodeWithText("You receive 170 diamonds").assertIsDisplayed()
-        compose.onNodeWithText("Continue · +20%").performClick()
-        compose.onNodeWithText("Continue with IAP").performClick()
+        compose.onNodeWithText("CONTINUE").performClick()
+        compose.onNodeWithText("CONTINUE WITH IAP").performClick()
         compose.runOnIdle { assertEquals(1,primary);assertEquals(1,official) }
     }
     @Test fun liveRechargeUsesTheSameQuoteAndOfficialAction() {
@@ -58,8 +74,68 @@ class PaymentChoiceActionsTest {
         } }
         compose.onNodeWithText("You receive 170 diamonds").assertIsDisplayed()
         compose.onNodeWithText("Google Play: 150 diamonds").assertIsDisplayed()
-        compose.onNodeWithText("Continue · +20%").performClick()
-        compose.onNodeWithText("Continue with IAP").performClick()
+        compose.onNodeWithText("CONTINUE").performClick()
+        compose.onNodeWithText("CONTINUE WITH IAP").performClick()
         compose.runOnIdle { assertEquals(1,primary);assertEquals(1,official) }
+    }
+
+    @Test fun bonusBadgeHidesForZeroUnavailableExpiredAndStatusActions() {
+        val current=mutableStateOf<PaymentOptions?>(options)
+        val label=mutableStateOf<String?>(null)
+        compose.setContent { MaterialTheme { PaymentChoiceActions(current.value,"coins",true,{}, {},primaryLabel=label.value) } }
+        compose.onNodeWithTag("payment-bonus-badge").assertTextEquals("+20% Coins")
+        compose.runOnIdle { current.value=options.copy(bonusBps=0) }
+        compose.onNodeWithTag("payment-bonus-badge").assertDoesNotExist()
+        compose.onNodeWithTag("payment-official").assertIsEnabled()
+        compose.runOnIdle { current.value=options.copy(thirdPartyAvailable=false) }
+        compose.onNodeWithTag("payment-bonus-badge").assertDoesNotExist()
+        compose.onNodeWithTag("payment-official").assertDoesNotExist()
+        compose.runOnIdle { current.value=options.copy(expiresAt="2000-01-01T00:00:00Z") }
+        compose.onNodeWithTag("payment-bonus-badge").assertDoesNotExist()
+        compose.runOnIdle { current.value=options;label.value="CHECK PAYMENT STATUS" }
+        compose.onNodeWithTag("payment-bonus-badge").assertDoesNotExist()
+    }
+
+    @Test fun narrowLargeFontStylesRetainIndependentHandlersAndResetForAnotherProduct() {
+        var primary=0;var official=0
+        val selected=mutableStateOf("coins")
+        val quote=options.copy(products=options.products+options.products.single().copy(productId="other"))
+        compose.setContent {
+            val density=LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density,1.35f)) {
+                yumo.achat.app.ui.theme.AchatTheme {
+                    Box(Modifier.fillMaxSize().background(Color(0xFF070813)),contentAlignment=Alignment.Center) {
+                        Column(Modifier.width(320.dp).padding(16.dp)) {
+                            PaymentChoiceActions(quote,selected.value,true,{primary++},{official++})
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("payment-primary").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithTag("payment-official").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithTag("payment-highlight-arrow",useUnmergedTree=true).assertIsDisplayed().assertWidthIsEqualTo(16.dp)
+        savePreview("payment-actions-primary-large-font.png")
+        compose.onNodeWithTag("payment-official").performClick()
+        compose.runOnIdle { assertEquals(0,primary);assertEquals(1,official) }
+        compose.onNodeWithTag("payment-highlight-arrow",useUnmergedTree=true).assertIsDisplayed().assertWidthIsEqualTo(16.dp)
+        savePreview("payment-actions-official-large-font.png")
+        compose.runOnIdle { selected.value="other" }
+        compose.onNodeWithTag("payment-bonus-badge").assertTextEquals("+20% Coins")
+        savePreview("payment-actions-product-reset-large-font.png")
+        compose.onNodeWithTag("payment-primary").performClick()
+        compose.runOnIdle { assertEquals(1,primary);assertEquals(1,official) }
+    }
+
+    private fun savePreview(name:String) {
+        compose.waitForIdle()
+        val bitmap=compose.onRoot().captureToImage().asAndroidBitmap()
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val file=File(instrumentation.targetContext.cacheDir,name)
+        file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }
+        // Preserve mock previews after Gradle removes the test application.
+        instrumentation.uiAutomation.executeShellCommand(
+            "screencap -p /data/local/tmp/$name"
+        ).use { descriptor -> android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() } }
     }
 }

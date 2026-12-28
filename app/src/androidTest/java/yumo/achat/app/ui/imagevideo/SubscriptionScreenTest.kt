@@ -34,10 +34,10 @@ class SubscriptionScreenTest {
             AchatTheme { SubscriptionScreen(plans, false, null, {}, {}, { thirdParty = it },
                 paymentOptions = options, onSubscribeOfficial = { official = it }) }
         }
-        composeRule.onNodeWithText("Continue with IAP").performScrollTo().performClick()
+        composeRule.onNodeWithText("CONTINUE WITH IAP").performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals("month", official); assertEquals(null, thirdParty) }
         composeRule.onNodeWithText("WEEKLY").performScrollTo().performClick()
-        composeRule.onNodeWithText("Continue · +20%").performScrollTo().performClick()
+        composeRule.onNodeWithText("CONTINUE").performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals("week", thirdParty) }
     }
 
@@ -51,8 +51,8 @@ class SubscriptionScreenTest {
                     stage = yumo.achat.core.billing.SubscriptionPurchaseStage.Purchasing,
                     hasUnresolvedOrder = true, activePaymentMethod = "official")) }
         }
-        composeRule.onNodeWithText("Continue · +20%").assertDoesNotExist()
-        composeRule.onNodeWithText("Continue with IAP").assertDoesNotExist()
+        composeRule.onNodeWithText("+20% Coins").assertDoesNotExist()
+        composeRule.onNodeWithText("CONTINUE WITH IAP").assertDoesNotExist()
         composeRule.onNodeWithText("PROCESSING…").performScrollTo().assertIsNotEnabled()
     }
 
