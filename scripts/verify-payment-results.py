@@ -10,7 +10,7 @@ required = {
         'ExplicitCheckoutPolicyTest', 'SubscriptionThirdPartyPolicyTest', 'OfficialPreparationEvidenceTest', 'PaymentSelectionRecoveryRegressionTest', 'PurchaseFlowTest',
     ],
     'app/build/test-results/testDevDebugUnitTest': [
-        'CorePaymentPresentationTest', 'TopUpOperationBusyTest', 'TopUpFailureDiagnosticTest',
+        'TopUpOptionsFreshnessTest', 'CorePaymentPresentationTest', 'TopUpOperationBusyTest', 'TopUpFailureDiagnosticTest',
         'TopUpReleasedOrderPresentationTest', 'PlayPreparationPresentationTest',
     ],
 }

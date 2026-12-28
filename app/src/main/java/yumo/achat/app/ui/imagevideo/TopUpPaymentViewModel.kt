@@ -145,17 +145,19 @@ internal class CoreTopUpPaymentController(
         private set
     private var optionsEpoch: String? = null
     private var optionsProductIds: List<String> = emptyList()
+    private var optionsRevision = 0L
     private fun refreshOptions() {
         val epoch = sessions.current?.epoch ?: return
         val ids = products.keys.sorted()
         if (ids.isEmpty()) return
+        val revision = ++optionsRevision
         optionsEpoch = epoch
         optionsProductIds = ids
         paymentOptions = null
         optionsLoading = true
         scope.launch {
             val quote = payments.engine.options(ids)
-            if (sessions.current?.epoch == epoch && optionsEpoch == epoch && optionsProductIds == ids) {
+            if (sessions.current?.epoch == epoch && optionsEpoch == epoch && optionsProductIds == ids && optionsRevision == revision) {
                 paymentOptions = quote
                 optionsLoading = false
             }
@@ -370,10 +372,12 @@ internal class CoreTopUpPaymentController(
         val lease = livePresentation
         val product = selectedProductId?.let(products::get)
         val expectedEpoch = sessions.current?.epoch ?: return
+        val displayedOptions = paymentOptions
         // Reserve before launching: two taps in one main-loop turn cannot enqueue two purchases.
         localAdmission = true
         updateOperationBusy()
         scope.launch {
+            var purchaseOptionsRevision: Long? = null
             try {
                 sessions.synchronize()
                 val current = sessions.current?.takeIf { it.epoch == expectedEpoch } ?: return@launch
@@ -414,21 +418,26 @@ internal class CoreTopUpPaymentController(
                 if (!corePaymentPresentation(owned).canStartPurchase) return@launch
                 val selectedProduct = product ?: return@launch
                 if (lease?.allowed()!=true) return@launch
+                val ids = products.keys.sorted()
+                val revision = ++optionsRevision
+                purchaseOptionsRevision = revision
+                optionsLoading = true
+                val quote = payments.engine.options(ids)
+                if (sessions.current?.epoch != expectedEpoch || optionsRevision != revision ||
+                    selectedProductId != selectedProduct.id || products.keys.sorted() != ids || !lease.allowed()) return@launch
+                optionsEpoch = expectedEpoch
+                optionsProductIds = ids
+                paymentOptions = quote
+                optionsLoading = false
+                // A click cannot authorize different rewards or another payment method than it displayed.
+                if (topUpOptionsRequireReview(displayedOptions,quote,selectedProduct.id,official,System.currentTimeMillis())) return@launch
+                val preference = yumo.achat.core.payment.paymentPreferenceForOptions(quote,selectedProduct.id,official,System.currentTimeMillis())
                 preparingPresentation = lease
                 preparationBaselineKey = owned.record?.key
-                var quote = paymentOptions
-                val requestedThirdParty = !official && quote?.thirdPartyAvailable == true
-                if (requestedThirdParty && quote?.validAt(System.currentTimeMillis()) != true) {
-                    quote = payments.engine.options(products.keys.sorted())
-                    if (sessions.current?.epoch != expectedEpoch) return@launch
-                    paymentOptions = quote
-                    // A renewed quote may change rewards; show it before a fresh explicit click.
-                    return@launch
-                }
-                val preference = yumo.achat.core.payment.paymentPreferenceForOptions(quote,selectedProduct.id,official,System.currentTimeMillis())
                 router.buy(activity, selectedProduct.toCoinProductForPurchase(userInfo), entrySource,
                     preference = preference, quote = quote.takeIf { preference != null }) { lease?.allowed() ?: true }
             } finally {
+                if (purchaseOptionsRevision == optionsRevision) optionsLoading = false
                 localAdmission = false
                 updateOperationBusy()
             }
