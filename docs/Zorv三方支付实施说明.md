@@ -2,7 +2,7 @@
 
 ## 工作区与适用范围
 
-五个仓库均先成功 fetch origin，再从最新 origin/main 创建 person/wl/third_payment_1225 分支，位于 /Users/kuailegeziwl/goproject/.worktrees/third_payment_1225/ 下。原有工作区改动保留。独立流程按已保存的 App/platform 策略配置接入，不按包名限制。任意授权 Android App 均可创建策略；保存关闭状态的策略也接入独立 IAP 流程，无配置的 App 保留协议兼容。
+五个仓库均先成功 fetch origin，再从最新 origin/main 创建 person/wl/third_payment_1225 分支，位于 /Users/kuailegeziwl/goproject/.worktrees/third_payment_1225/ 下。原有工作区改动保留。任意已存在且获授权的 Android App 均使用独立支付，不按包名或策略记录是否存在限制。无配置、关闭或读取配置失败默认仅 IAP；不得回到旧支付列表。
 
 - echat-core 基线：1c10bb8ec6431457d2beb2a45e3e75cc22cbb0f6
 - echat-payment-service 基线：34ea858fd24338c6bd02d4995bc184b6fcafaaa7
@@ -62,3 +62,5 @@ core 新增独立策略、审计、Google 测试映射、报价、购买组及�
 
 
 最终验证日志位于工作区根 validation/，包括 Android 全门禁、UI、mutation、Go 全量结果、管理 API 已有 main 失败及排除此项后的结果。任务启动的专用模拟器已关闭；真机未安装测试 APK。
+
+旧支付列表已全局弃用：菜单隐藏，历史只读，所有 App/平台禁止增删改；新支付不读取其权重、阶段、开关。历史真实交易继续查单，不删除账务事实。测试后台资源已发布验证；API/支付服务部署需单独验证，推送 test 不代表已上线。
