@@ -97,3 +97,12 @@ internal fun subscriptionMayContinueToOfficial(
 
 internal fun subscriptionPresentationCurrent(captured: Long, current: Long, visible: Boolean): Boolean =
     visible && captured == current
+
+/** Captured when the checkout surface is composed, never inferred from a later callback. */
+data class SubscriptionCheckoutIdentity(val key: String, val epoch: String, val presentation: Long)
+internal fun subscriptionCallbackCurrent(expectedKey: String, currentKey: String?, expectedEpoch: String,
+    currentEpoch: String?, captured: Long, current: Long): Boolean =
+    expectedKey == currentKey && expectedEpoch == currentEpoch && captured == current
+internal fun subscriptionInitializeAllowsFallback(failure: Exception): Boolean =
+    failure !is yumo.achat.core.payment.PaymentFailure.Http || (failure.status !in setOf(401,403) &&
+        failure.reason !in setOf("PAYMENT_PAID_AWAITING_FULFILLMENT","PAYMENT_QUOTE_REFRESH_REQUIRED"))

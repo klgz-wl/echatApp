@@ -539,7 +539,7 @@ class SubscriptionPurchaseController @Inject constructor(
         val route = try { payments.initialize(order.orderId!!, session) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
-            if ((failure as? PaymentFailure.Http)?.reason == "PAYMENT_QUOTE_REFRESH_REQUIRED") throw failure
+            if (!subscriptionInitializeAllowsFallback(failure)) throw failure
             requireOwner(session)
             if (subscriptionPresentationCurrent(entryRevision, webEntryRevision.get(), webEntryVisible)) {
                 continueWebLocked(activity, session, order, "unknown_error", userInitiated = true)
@@ -582,9 +582,11 @@ class SubscriptionPurchaseController @Inject constructor(
     }
 
     fun setEntryVisible(visible: Boolean) {
+        if (!visible) mutable.value.thirdPartyCheckout?.let { captureCheckoutIdentity(it.key) }?.let {
+            dismissThirdParty("user_cancel", it)
+        }
         webEntryVisible = visible
         webEntryRevision.incrementAndGet()
-        if (!visible) dismissThirdParty("user_cancel")
     }
 
     private fun webRecord(order: SubscriptionOrder, session: Session): PaymentRecord = PaymentRecord(
@@ -595,8 +597,19 @@ class SubscriptionPurchaseController @Inject constructor(
         paymentPreference = order.paymentPreference, quoteId = order.quoteId,
     )
 
+    fun captureCheckoutIdentity(key: String): SubscriptionCheckoutIdentity? {
+        val session = sessions.current ?: return null
+        if (session.epoch != epoch) return null
+        val record = mutable.value.thirdPartyCheckout?.takeIf { it.key == key && it.userId == session.userId } ?: return null
+        return SubscriptionCheckoutIdentity(record.key,session.epoch,webEntryRevision.get())
+    }
+    private fun callbackCurrent(identity: SubscriptionCheckoutIdentity): Boolean =
+        subscriptionCallbackCurrent(identity.key, mutable.value.thirdPartyCheckout?.key, identity.epoch,
+            sessions.current?.epoch, identity.presentation, webEntryRevision.get())
+
     /** Persist suppression before asynchronous close/status callbacks can request a continuation. */
-    fun dismissThirdParty(reason: String) {
+    fun dismissThirdParty(reason: String, identity: SubscriptionCheckoutIdentity) {
+        if (!callbackCurrent(identity)) return
         if (reason !in setOf("user_cancel", "timeout")) return
         val session = sessions.current ?: return
         val visible = mutable.value.thirdPartyCheckout ?: return
@@ -618,13 +631,15 @@ class SubscriptionPurchaseController @Inject constructor(
         }
     }
 
-    suspend fun refreshThirdParty(activity: Activity) = lock.withLock {
+    suspend fun refreshThirdParty(activity: Activity, identity: SubscriptionCheckoutIdentity) = lock.withLock {
+        if (!callbackCurrent(identity)) return@withLock
         val session = active()
         val order = read(session.userId)?.takeIf { it.initialized?.channelType == "third_party" } ?: return@withLock
         val status = try { payments.status(order.orderId!!, session) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { return@withLock } // A polling/network failure is not a checkout failure.
         requireOwner(session)
+        if (!callbackCurrent(identity)) return@withLock
         if (status.successful) { finishWebFulfillment(session, order); return@withLock }
         if (status.status == "paid") {
             mutable.value = mutable.value.copy(thirdPartyCheckout = null)
@@ -632,7 +647,7 @@ class SubscriptionPurchaseController @Inject constructor(
             return@withLock
         }
         if (status.status == "expired" || status.safeFailureReason in setOf("timeout", "payment_expired")) {
-            dismissThirdParty("timeout")
+            dismissThirdParty("timeout", identity)
         } else if (status.terminalFailure) {
             if (order.checkoutExitReason != null || webDismissals.containsKey(order.requestId)) {
                 mutable.value = mutable.value.copy(thirdPartyCheckout = null)
@@ -642,7 +657,8 @@ class SubscriptionPurchaseController @Inject constructor(
         }
     }
 
-    suspend fun thirdPartyFailed(activity: Activity, reason: String = "page_error") = lock.withLock {
+    suspend fun thirdPartyFailed(activity: Activity, identity: SubscriptionCheckoutIdentity, reason: String = "page_error") = lock.withLock {
+        if (!callbackCurrent(identity)) return@withLock
         val session = active()
         val order = read(session.userId)?.takeIf { it.initialized?.channelType == "third_party" } ?: return@withLock
         continueWebLocked(activity, session, order, reason)

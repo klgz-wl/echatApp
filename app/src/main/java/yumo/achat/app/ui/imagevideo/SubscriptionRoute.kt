@@ -140,21 +140,23 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         }
     }
     val web = payment.thirdPartyCheckout
-    LaunchedEffect(web?.key) {
+    val webIdentity = remember(web?.key) { web?.let { viewModel.purchases.captureCheckoutIdentity(it.key) } }
+    LaunchedEffect(webIdentity) {
+        val identity = webIdentity ?: return@LaunchedEffect
         val record = web ?: return@LaunchedEffect
         val activity = context as? Activity ?: return@LaunchedEffect
         if (record.initialized?.openMode == "external_browser") {
             try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(record.initialized?.paymentUrl))) }
-            catch (_: Exception) { viewModel.failed(activity); return@LaunchedEffect }
+            catch (_: Exception) { viewModel.failed(activity, identity); return@LaunchedEffect }
         }
         while (true) {
             val deadline = record.checkoutDeadline
             if (deadline != null && deadline <= System.currentTimeMillis()) {
-                viewModel.purchases.dismissThirdParty("timeout")
+                viewModel.purchases.dismissThirdParty("timeout", identity)
                 break
             }
             delay((record.initialized?.queryIntervalSeconds?.toLong() ?: 3L).coerceAtLeast(2L) * 1000)
-            viewModel.purchases.refreshThirdParty(activity)
+            viewModel.purchases.refreshThirdParty(activity, identity)
         }
     }
     Box {
@@ -170,15 +172,15 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         onSubscribe = { purchasePlan(it) },
         paymentOptions = payment.paymentOptions,
         onSubscribeOfficial = { purchasePlan(it, officialOnly = true) })
-    if (web?.initialized?.openMode == "webview") {
+    if (web?.initialized?.openMode == "webview" && webIdentity != null) {
         ThirdPartyCheckoutOverlay(TopUpPurchaseState.ThirdPartyReady(web),
             onLoaded = { url, _ -> viewModel.purchases.recordThirdPartyEvent("page_loaded", url) },
             onError = { url, _ ->
                 viewModel.purchases.recordThirdPartyEvent("page_load_error", url)
-                (context as? Activity)?.let(viewModel::failed)
+                (context as? Activity)?.let { viewModel.failed(it, webIdentity) }
             },
-            onClose = { viewModel.purchases.dismissThirdParty("user_cancel") },
-            onRetry = {}, onExpired = { viewModel.purchases.dismissThirdParty("timeout") })
+            onClose = { viewModel.purchases.dismissThirdParty("user_cancel", webIdentity) },
+            onRetry = {}, onExpired = { viewModel.purchases.dismissThirdParty("timeout", webIdentity) })
     }
     }
 }

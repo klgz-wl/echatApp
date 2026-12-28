@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SubscriptionThirdPartyPolicyTest {
+    @Test fun callbacksRequireFrozenCheckoutAndAccountAndEntryIdentity() {
+        assertTrue(subscriptionCallbackCurrent("a","a","epoch","epoch",1,1))
+        assertFalse(subscriptionCallbackCurrent("a","b","epoch","epoch",1,1))
+        assertFalse(subscriptionCallbackCurrent("a","a","old","new",1,1))
+        assertFalse(subscriptionCallbackCurrent("a","a","epoch","epoch",1,3))
+    }
+    @Test fun authoritativeInitializeFailuresCannotBecomeUnknownCheckoutFailures() {
+        for (reason in listOf("PAYMENT_PAID_AWAITING_FULFILLMENT","PAYMENT_QUOTE_REFRESH_REQUIRED"))
+            assertFalse(subscriptionInitializeAllowsFallback(yumo.achat.core.payment.PaymentFailure.Http(409,reason)))
+        for(status in listOf(401,403)) assertFalse(subscriptionInitializeAllowsFallback(yumo.achat.core.payment.PaymentFailure.Http(status,null)))
+        assertTrue(subscriptionInitializeAllowsFallback(java.io.IOException()))
+    }
+
     @Test fun explicitCancellationAndCheckoutTimeoutSuppressEvenLateFailures() {
         for (exit in listOf("user_cancel", "timeout")) {
             assertFalse(subscriptionMayContinueToOfficial("third_party", exit, "checkout_failed", false))

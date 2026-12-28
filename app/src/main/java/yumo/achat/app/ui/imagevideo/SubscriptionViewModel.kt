@@ -17,6 +17,6 @@ internal class SubscriptionViewModel @Inject constructor(
     }
     fun resume(activity: Activity) { viewModelScope.launch { purchases.resumeExisting(activity) } }
     fun refreshOptions(productIds: List<String>) { viewModelScope.launch { purchases.loadPaymentOptions(productIds) } }
-    fun failed(activity: Activity) { viewModelScope.launch { purchases.thirdPartyFailed(activity) } }
+    fun failed(activity: Activity, identity: yumo.achat.core.billing.SubscriptionCheckoutIdentity) { viewModelScope.launch { purchases.thirdPartyFailed(activity, identity) } }
     fun restore() { purchases.onForeground() }
 }
