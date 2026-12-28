@@ -492,6 +492,12 @@ class SubscriptionPurchaseController @Inject constructor(
                     publish(session, SubscriptionPurchaseStage.Error, productId, "subscription_quote_updated", canChangePlan = safeToReplace)
                     return@coroutineScope
                 }
+                if (saved != null && yumo.achat.core.payment.definiteInvalidPaymentCreate(failure,saved.orderId != null)) {
+                    archive(session,saved)
+                    lease?.close(); lease=null
+                    publish(session,SubscriptionPurchaseStage.Error,saved.productId,"subscription_invalid_order_request",canChangePlan=true)
+                    return@coroutineScope
+                }
                 val canArchive = saved != null && canArchiveRejectedSubscriptionCreation(
                     operation, rejected?.status, rejected?.reason, saved.orderId != null,
                     creatingRequestId != null && saved.requestId == creatingRequestId && saved.productId == productId,

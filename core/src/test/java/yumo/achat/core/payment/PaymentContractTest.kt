@@ -51,4 +51,17 @@ class PaymentContractTest {
         assertEquals(170L,quote.products.single().thirdPartyTotal)
         assertFalse(quote.copy(expiresAt="2000-01-01T00:00:00Z").validAt(System.currentTimeMillis()))
     }
+
+    @Test fun explicitChoiceRequiresCurrentProductMatchingServerOptions() {
+        val options=PaymentOptions(true,policyVersion=1,quoteId="quote",expiresAt="2099-01-01T00:00:00Z",bonusBps=0,
+            products=listOf(PaymentRewardQuote("coins",100,100,0,100,0)))
+        assertNull(paymentPreferenceForOptions(null,"coins",false,1))
+        assertNull(paymentPreferenceForOptions(options,"other",false,1))
+        assertNull(paymentPreferenceForOptions(options.copy(expiresAt="2000-01-01T00:00:00Z"),"coins",false,System.currentTimeMillis()))
+        assertEquals("third_party",paymentPreferenceForOptions(options,"coins",false,1))
+        assertEquals("official",paymentPreferenceForOptions(options,"coins",true,1))
+        assertEquals("official",paymentPreferenceForOptions(options.copy(thirdPartyAvailable=false),"coins",false,1))
+        assertEquals("INVALID_PAYMENT_ORDER_REQUEST",paymentErrorReason("""{"error":"INVALID_PAYMENT_ORDER_REQUEST"}""",json))
+        assertFalse(definiteInvalidPaymentCreate(PaymentFailure.Http(400,"INVALID_PAYMENT_ORDER_REQUEST"),true))
+    }
 }

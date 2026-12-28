@@ -5,4 +5,5 @@
     <string name="payment_official_rewards">Google Play: %1$d diamonds</string>
     <string name="payment_quote_refresh_required">Payment options changed. Review the updated rewards and try again.</string>
     <string name="payment_linked_original_paid">Your previous payment was received. Check your balance before continuing.</string>
+    <string name="payment_order_request_rejected">Payment could not start. Please try again.</string>
 </resources>

@@ -103,6 +103,7 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         SubscriptionPurchaseStage.Pending -> resources.getString(R.string.subscription_purchase_pending)
         SubscriptionPurchaseStage.AwaitingFulfillment -> resources.getString(R.string.subscription_purchase_verifying)
         SubscriptionPurchaseStage.Error -> when {
+            payment.error == "subscription_invalid_order_request" -> resources.getString(R.string.payment_order_request_rejected)
             payment.error == "subscription_quote_updated" -> resources.getString(R.string.subscription_quote_updated)
             payment.error == "subscription_checkout_timeout" -> resources.getString(R.string.subscription_checkout_timeout)
             payment.error == "subscription_product_unavailable" -> resources.getString(R.string.subscription_account_product_unavailable)
@@ -130,8 +131,9 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         val activity = context as? Activity
         val useThirdParty = !officialOnly && options?.thirdPartyAvailable == true
         if (product != null && (offer != null || useThirdParty) && activity != null) {
+            val preference = yumo.achat.core.payment.paymentPreferenceForOptions(options,product.id,officialOnly,System.currentTimeMillis())
             viewModel.buy(activity, product.id, product.officialProductId, offer?.pricingPhases?.single()?.billingPeriod ?: (subscriptionBillingPeriod(product.value) ?: "P${product.value}D"), trigger, isVip,
-                if (useThirdParty) "third_party" else "official", options?.quoteId)
+                preference, options?.quoteId.takeIf { preference != null })
         } else {
             val messageRes = if (product == null || offer == null) R.string.subscription_play_plan_unavailable
                 else R.string.subscription_purchase_retry_error

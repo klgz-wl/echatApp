@@ -2,7 +2,7 @@
 
 ## 工作区与适用范围
 
-五个仓库均先成功 fetch origin，再从最新 origin/main 创建 person/wl/third_payment_1225 分支，位于 /Users/kuailegeziwl/goproject/.worktrees/third_payment_1225/ 下。原有工作区改动保留。本次独立流程仅针对 apps.package_name=com.zorv.app 且 Android 平台；其他 App 保留既有流程。
+五个仓库均先成功 fetch origin，再从最新 origin/main 创建 person/wl/third_payment_1225 分支，位于 /Users/kuailegeziwl/goproject/.worktrees/third_payment_1225/ 下。原有工作区改动保留。独立流程按已保存的 App/platform 策略配置接入，不按包名限制。任意授权 Android App 均可创建策略；保存关闭状态的策略也接入独立 IAP 流程，无配置的 App 保留协议兼容。
 
 - echat-core 基线：1c10bb8ec6431457d2beb2a45e3e75cc22cbb0f6
 - echat-payment-service 基线：34ea858fd24338c6bd02d4995bc184b6fcafaaa7

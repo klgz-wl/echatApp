@@ -39,7 +39,7 @@ interface PaymentRepository {
 internal fun paymentErrorReason(body: String, json: Json): String? = runCatching {
     val value = json.parseToJsonElement(body).jsonObject["error"] as? JsonPrimitive
     value?.content?.takeIf { it in setOf("PAYMENT_INITIALIZATION_IN_PROGRESS", "PAYMENT_ORDER_NOT_INITIALIZABLE",
-        "PAYMENT_CHANNEL_UNAVAILABLE", "PAYMENT_PRODUCT_UNAVAILABLE", "PAYMENT_QUOTE_REFRESH_REQUIRED", "PAYMENT_ORDER_REQUEST_CONFLICT", "PAYMENT_PAID_AWAITING_FULFILLMENT", "PAYMENT_RECOVERY_REQUIRES_REVIEW", "missing authorization token", "invalid authorization token", "payment order forbidden") }
+        "PAYMENT_CHANNEL_UNAVAILABLE", "INVALID_PAYMENT_ORDER_REQUEST", "PAYMENT_PRODUCT_UNAVAILABLE", "PAYMENT_QUOTE_REFRESH_REQUIRED", "PAYMENT_ORDER_REQUEST_CONFLICT", "PAYMENT_PAID_AWAITING_FULFILLMENT", "PAYMENT_RECOVERY_REQUIRES_REVIEW", "missing authorization token", "invalid authorization token", "payment order forbidden") }
 }.getOrNull()
 
 @Singleton

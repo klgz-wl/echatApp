@@ -186,3 +186,11 @@ fun paymentTimestamp(time: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:
 @Serializable data class PaymentFallbackRequest(@SerialName("request_id") val requestId: String, val reason: String)
 @Serializable data class PaymentFallbackResult(val action: String,
     @SerialName("order_id") val orderId: String, val initialization: InitializedPayment? = null)
+
+/** Explicit choice is a server capability established by a valid product quote. */
+fun paymentPreferenceForOptions(options: PaymentOptions?, productId: String, official: Boolean, now: Long): String? {
+    val quote = options?.takeIf { it.validAt(now) && it.products.count { p -> p.productId == productId } == 1 } ?: return null
+    return if (!official && quote.thirdPartyAvailable) "third_party" else "official"
+}
+internal fun definiteInvalidPaymentCreate(failure: Exception, hasOrderId: Boolean): Boolean = !hasOrderId &&
+    failure is PaymentFailure.Http && failure.status == 400 && failure.reason == "INVALID_PAYMENT_ORDER_REQUEST"

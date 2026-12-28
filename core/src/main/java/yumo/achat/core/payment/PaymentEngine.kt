@@ -418,11 +418,12 @@ class PaymentEngine @Inject constructor(private val storage: PaymentStorage, pri
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             owner(session)
-            val rejected = record.orderId == null && (failure as? PaymentFailure.Http)?.let {
+            val invalidRequest = definiteInvalidPaymentCreate(failure, record.orderId != null)
+            val rejected = invalidRequest || record.orderId == null && (failure as? PaymentFailure.Http)?.let {
                 it.status == 409 && it.reason in setOf("PAYMENT_PRODUCT_UNAVAILABLE", "PAYMENT_QUOTE_REFRESH_REQUIRED")
             } == true
             save(record.copy(stage = if (rejected) PaymentStage.FAILED else PaymentStage.UNCERTAIN,
-                error = if (rejected && (failure as? PaymentFailure.Http)?.reason == "PAYMENT_QUOTE_REFRESH_REQUIRED") "quote_refresh_required"
+                error = if (invalidRequest) "invalid_order_request" else if (rejected && (failure as? PaymentFailure.Http)?.reason == "PAYMENT_QUOTE_REFRESH_REQUIRED") "quote_refresh_required"
                     else if (rejected) "product_unavailable" else safeError(failure, "order_unknown")), session, false)
             notifyFailure(session)
             return

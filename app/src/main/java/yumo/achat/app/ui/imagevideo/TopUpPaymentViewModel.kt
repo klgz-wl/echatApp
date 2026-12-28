@@ -425,8 +425,9 @@ internal class CoreTopUpPaymentController(
                     // A renewed quote may change rewards; show it before a fresh explicit click.
                     return@launch
                 }
+                val preference = yumo.achat.core.payment.paymentPreferenceForOptions(quote,selectedProduct.id,official,System.currentTimeMillis())
                 router.buy(activity, selectedProduct.toCoinProductForPurchase(userInfo), entrySource,
-                    preference = if (requestedThirdParty) "third_party" else "official", quote = quote) { lease?.allowed() ?: true }
+                    preference = preference, quote = quote.takeIf { preference != null }) { lease?.allowed() ?: true }
             } finally {
                 localAdmission = false
                 updateOperationBusy()

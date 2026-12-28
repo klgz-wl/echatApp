@@ -96,3 +96,7 @@ description: Diagnose or change Zorv diamond checkout, Play purchase evidence, b
 
 ## Subscription callback audit boundary
 - Freeze checkout request key, session epoch and presentation generation at callback ingress for failure, close, expiry and poll actions; verify all three against the current order before mutation. A callback from an old WebView cannot act on a newer order or account. Known paid/forbidden/authentication initialize errors must propagate to their dedicated recovery paths rather than authorize unknown-error continuation.
+
+## Unsupported-options backward compatibility
+- A new order uses explicit official/third_party preference and quote only when a current, product-matching server PaymentOptions response establishes support. Options unavailable/unsupported must retain the pre-existing order creator with null preference/quote; never manufacture an explicit official choice for legacy/dev Apps. Valid server options that deny third-party remain explicit official. Expired third-party intent must refresh/review rather than silently downgrade.
+- HTTP400 INVALID_PAYMENT_ORDER_REQUEST is a definite create rejection only for that typed reason before any order ID exists. Preserve a retryable rejected presentation and original evidence; never classify arbitrary400/transport failures as definite rejection or unknown requests as known rejected.

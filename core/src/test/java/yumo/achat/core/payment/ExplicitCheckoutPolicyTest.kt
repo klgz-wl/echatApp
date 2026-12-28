@@ -210,4 +210,27 @@ class ExplicitCheckoutPolicyTest {
             assertFalse(engine.state.value.record!!.officialLaunchRequiresUserAction)
         }
     }
+
+    @Test fun unsupportedOptionsUseLegacyCreatorWithoutExplicitChoice() = kotlinx.coroutines.runBlocking {
+        val f=PaymentEngineTest.Fixture();f.login()
+        val engine=f.engine()
+        assertNull(engine.options(listOf("coins")))
+        engine.buy("coins","live_gift",preference=paymentPreferenceForOptions(null,"coins",false,f.now))
+        assertEquals(1,f.orders)
+        assertNull(engine.state.value.record!!.paymentPreference)
+        assertNull(engine.state.value.record!!.quoteId)
+    }
+    @Test fun typedInvalidCreateIsRejectedButUnknown400RemainsUnknown() = kotlinx.coroutines.runBlocking {
+        for(reason in listOf("INVALID_PAYMENT_ORDER_REQUEST",null)) {
+            val f=PaymentEngineTest.Fixture();f.login()
+            val api=object:PaymentRepository by f.api {
+                override suspend fun createOrderWithChoice(productId:String,requestId:String,trigger:String?,preference:String,quoteId:String?,session:yumo.achat.core.auth.Session):PaymentBusinessOrder =
+                    throw PaymentFailure.Http(400,reason)
+            }
+            val engine=f.engine(api);engine.buy("coins","main",preference="official")
+            assertEquals(if(reason!=null) PaymentStage.FAILED else PaymentStage.UNCERTAIN,engine.state.value.record!!.stage)
+            assertEquals(if(reason!=null) "invalid_order_request" else "order_unknown",engine.state.value.record!!.error)
+            assertNull(engine.state.value.record!!.orderId)
+        }
+    }
 }
