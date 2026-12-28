@@ -216,3 +216,8 @@ v1 可按索引查询权威订单与汇率快照，避免先引入一套异步�
 ## App 配置范围修正
 
 用户明确：不允许按 com.zorv.app 或品牌白名单限制。策略按鉴权 app_id/platform 隔离；任意授权 Android App 可首次保存策略。配置记录存在即接入独立流程，总开关关闭时仅 IAP，不返回旧支付列表。未获得有效支付报价的旧/未配置环境省略新支付偏好字段，不把明确的下单参数拒绝显示为结果未知。
+
+
+## 测试身份最终口径
+
+Google 测试账号使用用户详情独立“Google 测试号”is_google_test，来源 admin_google_test_users.enabled；FB 来源 admin_facebook_test_users.enabled。普通“测试用户”admin_test_users 不代表 Google 测试身份。不再维护 google_play_test_users 或策略页重复测试开关/API；历史已启用独立记录仅在专用 Google 标记不存在时迁移，不覆盖用户详情显式开关。

@@ -12,7 +12,7 @@
 
 ## 已确定规则
 
-1. Google Play、FB 测试用户强制仅 IAP；显式 Google 测试业务账号映射与 Google 登录身份不同。
+1. Google Play、FB 测试用户强制仅 IAP；Google 测试账号使用用户详情独立“Google 测试号”（is_google_test/admin_google_test_users），FB 使用“Facebook 测试号”；普通“测试用户”不是 Google 测试身份。
 2. 投放用户或自然量累计成功充值严格超过 $15，才进入总开关与分群交集判断。UUID 直接取最后一个字符；累计金额/次数不含会员、续费、退款及测试交易，部分退款按整单排除。投放使用现有 DT/LY/TF/ZT campaign 合格单次归因证据，不从合并后的零散字段推断。
 3. 三方完全脱离旧支付列表的权重、支付阶段、开关及自动保护。Continue 直达 PAYU；IAP 直达 Google。旧列表历史只读，不删除旧交易证据。
 4. 充值仅对基础购买币加成；首购/通用赠币保持原规则，不参与加成。会员对官方会员赠币加成，不对天数加成。下单保存不可变权益快照。
@@ -29,7 +29,7 @@
 - POST /initialize：原 order_id 契约，按快照直接初始化渠道。
 - POST /:order_id/fallback：原订单所属用户鉴权、退出原因与幂等请求；返回 no_fallback、paid_awaiting_fulfillment 或 official。主动关闭/流程超时后用户手动点 IAP，使用显式 manual_official 关联接续，避免原首购预留阻断；不会清除原单的自动接续禁令。
 
-后台页面 /payment/third-party-policy 跟随全局 App 选择。接口 /admin-api/v1/admin/third-party-payment-policies 提供 GET/PUT，附加 /preview 与 /google-test-identity。配置支持版本冲突检测、事务审计与用户命中预览。Google 测试映射维护必须在开启三方之前完成。
+后台页面 /payment/third-party-policy 跟随全局 App 选择。接口 /admin-api/v1/admin/third-party-payment-policies 提供 GET/PUT，附加 /preview。配置支持版本冲突检测、事务审计与用户命中预览。Google 测试身份仅由用户详情独立“Google 测试号”维护，无策略页重复编辑入口。
 
 ## 数据迁移与联调
 
@@ -41,7 +41,7 @@ core 新增独立策略、审计、Google 测试映射、报价、购买组及�
 
 ## 发布前操作
 
-- 确认 Zorv 官方支付与 PAYU 商户配置可用，完成 Google Play/FB 测试用户映射。
+- 确认 Zorv 官方支付与 PAYU 商户配置可用，在用户详情维护“Google 测试号”与“Facebook 测试号”。
 - 执行新迁移与权限种子，先保持独立三方总开关关闭。
 - 在授权测试环境完成真实查单、回调、履约、Google 接续和退款验收；本地模拟测试不代替真实支付验证。
 - 双付人工退款由运营使用订单购买组及两笔原始交易核对，依提供商实际能力执行；本次不猜测或实现未经验证的三方自动退款协议。
