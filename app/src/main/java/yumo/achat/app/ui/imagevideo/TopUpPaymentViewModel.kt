@@ -547,6 +547,8 @@ private fun PaymentViewState.toTopUpPurchaseState(): TopUpPurchaseState {
     }
     if (recoveryLookupFailed) return TopUpPurchaseState.Error("", "", paymentIssueMessageRes(recoveryLookupError ?: "recovery_lookup_failed"))
     val value = record?.takeUnless { it.productType == "membership" } ?: return TopUpPurchaseState.Idle
+    if (checkoutPreparing && busy && value.stage !in setOf(PaymentStage.SUCCESS,PaymentStage.AWAITING_FULFILLMENT))
+        return TopUpPurchaseState.Preparing(value.productId)
     if (value.recoveryRequired) return TopUpPurchaseState.Error(value.productId, "", R.string.top_up_recovered_order)
     return when {
         value.stage in setOf(PaymentStage.CREATING, PaymentStage.INITIALIZING) && value.error == null ->
@@ -585,6 +587,7 @@ internal fun PaymentViewState.toTopUpCheckoutState(purchase: CoinPurchaseState):
     if (value.stage == PaymentStage.SUCCESS) return TopUpCheckoutState.Succeeded(value.orderId.orEmpty())
     if (value.locallyReleased && value.officialUserCancelled) return TopUpCheckoutState.UserCancelled
     if (value.stage == PaymentStage.AWAITING_FULFILLMENT) return TopUpCheckoutState.AwaitingPayment(false)
+    if (checkoutPreparing && busy) return TopUpCheckoutState.Launching
     // SERVICE record diagnostics are authoritative; a previous same-epoch Coin failure may belong to another order.
     val diagnostic = playPreparationPresentation(value.officialPreparationStage,value.officialPreparationCode,value.officialSdkLaunchAccepted)
     if (diagnostic != null) return TopUpCheckoutState.Failed("", recoverable = true,

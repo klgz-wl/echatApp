@@ -233,4 +233,52 @@ class ExplicitCheckoutPolicyTest {
             assertNull(engine.state.value.record!!.orderId)
         }
     }
+
+    @Test fun closedCheckoutRetryKeepsNeutralPreparationUntilSameOrderCanOpen() = kotlinx.coroutines.runBlocking {
+        val f=PaymentEngineTest.Fixture();f.login()
+        val entered=kotlinx.coroutines.CompletableDeferred<Unit>();val release=kotlinx.coroutines.CompletableDeferred<Unit>()
+        var delayQuery=false
+        val api=object:PaymentRepository by f.api {
+            override suspend fun status(orderId:String,session:yumo.achat.core.auth.Session):PaymentOrderStatus {
+                if(delayQuery){entered.complete(Unit);release.await()}
+                return f.api.status(orderId,session)
+            }
+        }
+        val engine=f.engine(api);engine.buy("coins","main");val key=engine.state.value.record!!.key
+        engine.opened(key);engine.close(key);delayQuery=true
+        val retry=launch { engine.retry(key) };entered.await()
+        val preparing=engine.state.value
+        release.complete(Unit);retry.join()
+        assertTrue(preparing.checkoutPreparing)
+        assertTrue(preparing.busy)
+        assertFalse(preparing.checkoutVisible)
+        assertEquals("order-1",preparing.record!!.orderId)
+        assertFalse(engine.state.value.checkoutPreparing)
+        assertTrue(engine.state.value.checkoutVisible)
+        assertNull(engine.state.value.record!!.error)
+        assertEquals(1,f.orders)
+    }
+
+    @Test fun retryTransportFailureStaysVisibleAndCancellationClearsPreparation() = kotlinx.coroutines.runBlocking {
+        val f=PaymentEngineTest.Fixture();f.login();var delayQuery=false
+        val entered=kotlinx.coroutines.CompletableDeferred<Unit>()
+        val api=object:PaymentRepository by f.api {
+            override suspend fun status(orderId:String,session:yumo.achat.core.auth.Session):PaymentOrderStatus {
+                if(delayQuery){entered.complete(Unit);kotlinx.coroutines.awaitCancellation()}
+                return f.api.status(orderId,session)
+            }
+        }
+        val engine=f.engine(api);engine.buy("coins","main");val key=engine.state.value.record!!.key
+        engine.opened(key);engine.close(key)
+        f.api.queryFailure=true;engine.retry(key)
+        assertFalse(engine.state.value.checkoutPreparing)
+        assertFalse(engine.state.value.checkoutVisible)
+        assertEquals("network_error",engine.state.value.record!!.error)
+        f.api.queryFailure=false;delayQuery=true
+        val retry=launch { engine.retry(key) };entered.await();retry.cancel();retry.join()
+        assertFalse(engine.state.value.checkoutPreparing)
+        assertFalse(engine.state.value.busy)
+        assertEquals("order-1",engine.state.value.record!!.orderId)
+        assertEquals(1,f.orders)
+    }
 }

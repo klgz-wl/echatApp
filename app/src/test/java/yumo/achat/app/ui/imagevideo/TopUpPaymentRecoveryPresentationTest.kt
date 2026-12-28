@@ -13,6 +13,18 @@ import yumo.achat.core.payment.PaymentStage
 import yumo.achat.core.payment.PaymentViewState
 
 class TopUpPaymentRecoveryPresentationTest {
+    @Test fun explicitWebRetryShowsPreparationInsteadOfPreviousClosedOrFailedWarning() {
+        for (stage in listOf(PaymentStage.CLOSED,PaymentStage.CHECKOUT,PaymentStage.FAILED)) {
+            val prior=payment(stage,if(stage==PaymentStage.FAILED) "card_declined" else null)
+            assertEquals(TopUpCheckoutState.Launching,prior.copy(busy=true,checkoutPreparing=true).toTopUpCheckoutState(CoinPurchaseState()))
+        }
+        val actualFailure=payment(PaymentStage.FAILED,"card_declined")
+        assertEquals(R.string.top_up_card_declined,(actualFailure.toTopUpCheckoutState(CoinPurchaseState()) as TopUpCheckoutState.Failed).messageRes)
+        val paid=payment(PaymentStage.AWAITING_FULFILLMENT,null).copy(checkoutPreparing=true,busy=true)
+        assertEquals(TopUpCheckoutState.AwaitingPayment(false),paid.toTopUpCheckoutState(CoinPurchaseState()))
+        assertEquals(TopUpCheckoutState.Succeeded("order"),payment(PaymentStage.SUCCESS,null).copy(checkoutPreparing=true).toTopUpCheckoutState(CoinPurchaseState()))
+    }
+
     @Test fun `proven current order shows confirmation until backend credit and never an old order warning`() {
         val waiting=payment(PaymentStage.AWAITING_FULFILLMENT,"payment_unconfirmed").let {
             it.copy(record=it.record!!.copy(initialized=InitializedPayment("order","official","google_play","sdk"),officialResultUnconfirmed=true,recoveryRequired=true))

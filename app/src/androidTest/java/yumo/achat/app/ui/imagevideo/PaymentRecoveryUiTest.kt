@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -136,6 +137,31 @@ class PaymentRecoveryUiTest {
         compose.onNodeWithText(text(R.string.top_up_card_declined)).assertIsDisplayed()
         compose.onNodeWithText(text(R.string.top_up_use_another_card)).assertIsDisplayed()
         screenshot("payment-card-recovery.png")
+    }
+
+    @Test fun retryPreparationDoesNotFlashOldFailureAndRealFailureReturns() {
+        val current=androidx.compose.runtime.mutableStateOf(PaymentViewState(epoch="session",record=record().copy(
+            stage=PaymentStage.FAILED,error="card_declined")))
+        compose.setContent { AchatTheme {
+            TopUpScreen(2,"pack",state=TopUpUiState(catalog=catalog()),
+                purchaseOperationBusy=current.value.busy,
+                purchaseState=if(current.value.checkoutPreparing) TopUpPurchaseState.Preparing("pack") else TopUpPurchaseState.ThirdPartyReady(current.value.record!!),
+                checkoutState=current.value.toTopUpCheckoutState(CoinPurchaseState()),
+                onProductSelect={},onPreparePayment={current.value=current.value.copy(busy=true,checkoutPreparing=true)},
+                onRetry={},onNavigationSelect={})
+        } }
+        compose.onNodeWithText(text(R.string.top_up_card_declined)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.top_up_try_again)).performClick()
+        compose.onNodeWithText(text(R.string.top_up_card_declined)).assertDoesNotExist()
+        compose.onNodeWithText(text(R.string.top_up_payment_unconfirmed)).assertDoesNotExist()
+        compose.onAllNodesWithText(text(R.string.top_up_preparing))[0].assertIsDisplayed()
+        compose.runOnIdle { current.value=current.value.copy(busy=false,checkoutPreparing=false,
+            record=current.value.record!!.copy(stage=PaymentStage.CHECKOUT,error=null),checkoutVisible=true) }
+        compose.onNodeWithText(text(R.string.top_up_card_declined)).assertDoesNotExist()
+        compose.onNodeWithText(text(R.string.top_up_payment_unconfirmed)).assertDoesNotExist()
+        compose.runOnIdle { current.value=current.value.copy(checkoutVisible=false,
+            record=current.value.record!!.copy(stage=PaymentStage.FAILED,error="card_declined")) }
+        compose.onNodeWithText(text(R.string.top_up_card_declined)).assertIsDisplayed()
     }
 
     @Test fun restoredCheckoutHasARecoveryButton() {
