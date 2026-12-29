@@ -38,7 +38,8 @@ class PaymentBusyUiTest {
   compose.setContent { AchatTheme { TopUpScreen(2,"pack",purchaseOperationBusy=busy.value,
    state=TopUpUiState(catalog=StoreCatalog(listOf(product),emptyList(),null)),purchaseState=TopUpPurchaseState.Idle,
    onProductSelect={},onPreparePayment={buys++},onRetry={},onNavigationSelect={}) } }
-  compose.onNodeWithText(preparing).assertIsNotEnabled()
+  compose.onNodeWithText(preparing).assertIsDisplayed()
+  compose.onNodeWithText(buy).assertIsNotEnabled()
   compose.runOnIdle{busy.value=false}
   compose.onNodeWithText(buy).assertIsEnabled().performClick()
   compose.runOnIdle{assertEquals(1,buys)}

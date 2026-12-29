@@ -4,6 +4,11 @@ description: Diagnose or change Zorv diamond checkout, Play purchase evidence, b
 ---
 # Diamond checkout confirmation
 
+## Fixed prototype labels (person/wl/third_payment_1225)
+- All purchase surfaces keep the prototype labels CONTINUE and CONTINUE WITH IAP. Treat primaryLabel as a status/action hint above the buttons, never as replacement purchase text. Keep existing quote eligibility, official/third-party dispatch, bonus snapshots, enabled/disabled states and order recovery unchanged. Expose a status-query hint as its own link above the buttons; other status hints are text. Fallback purchase controls without a catalog also keep CONTINUE.
+- Cover preparing, ready, retry, card recovery and status hints with fixed-label UI regression; full top-up, live recharge and membership share PaymentChoiceActions. Preserve original order/epoch/receipt guards. Build and emulator gates must run in this worktree; do not install or publish a main-worktree artifact.
+- Google Pay WebView requires AndroidX WebKit 1.14.0, three Chromium payment queries and PAYMENT_REQUEST capability opt-in before loading checkout. Unsupported providers skip the API safely; preserve HTTPS checks and default UA. Real acceptance additionally depends on device capabilities and host-app Google Pay registration, separate from local build success.
+
 - A backend-terminal FAILED diamond order must not leak its failure/expiry prompt into a different selected pack. Hide that record from the selected-pack presentation while preserving storage and accounting evidence. Explicit retry starts a fresh purchase instead of querying/reopening the failed order; retain busy, visible checkout, actual Play pending/purchased guards and original-order reconciliation.
 
 - Replacing a selected amount must revoke the old order's presentation lease while renewing the still-visible purchase entry with an independent lease. Preserve the original entry validity predicate and sheet identity; never renew an already revoked/hidden entry. Otherwise clearing old-order authority silently disables Continue for the new pack.

@@ -58,7 +58,7 @@ class PaymentPreparationUiTest {
   compose.onNodeWithText(formatStoreMoney(BigDecimal.ZERO,"USD",java.util.Locale.getDefault())).assertDoesNotExist()
   compose.onNodeWithText(context.getString(R.string.top_up_play_connection_failed_code,3),substring=true).assertIsDisplayed()
   compose.onNodeWithText(context.getString(R.string.top_up_previous_payment_unconfirmed)).assertDoesNotExist()
-  compose.onNodeWithText(context.getString(R.string.top_up_try_again)).assertIsEnabled().performClick()
+  compose.onNodeWithText(context.getString(R.string.top_up_continue)).assertIsEnabled().performClick()
   compose.runOnIdle{assertEquals(1,retries)}
  }
 

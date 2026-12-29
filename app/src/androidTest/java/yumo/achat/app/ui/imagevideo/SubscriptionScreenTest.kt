@@ -53,7 +53,8 @@ class SubscriptionScreenTest {
         }
         composeRule.onNodeWithText("+20% Coins").assertDoesNotExist()
         composeRule.onNodeWithText("CONTINUE WITH IAP").assertDoesNotExist()
-        composeRule.onNodeWithText("PROCESSING…").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithText("PROCESSING…").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("CONTINUE").performScrollTo().assertIsNotEnabled()
     }
 
     @Test fun switchingPlanClearsPreviousResultAndIgnoresLateOldPlanMessage() {
@@ -100,7 +101,8 @@ class SubscriptionScreenTest {
                 purchaseBusy = closing, planSelectionEnabled = true) }
         }
         composeRule.onNodeWithText("YEARLY").performScrollTo().performClick().assertIsSelected()
-        composeRule.onNodeWithText("PROCESSING…").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithText("PROCESSING…").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("CONTINUE").performScrollTo().assertIsNotEnabled()
         composeRule.runOnIdle { closing = false }
         composeRule.onNodeWithText("CONTINUE").performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals("year", requested) }
@@ -140,6 +142,7 @@ class SubscriptionScreenTest {
         }
         composeRule.onNodeWithContentDescription("Back to Me").performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals(1, backs) }
-        composeRule.onNodeWithText("PROCESSING…").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithText("PROCESSING…").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("CONTINUE").performScrollTo().assertIsNotEnabled()
     }
 }

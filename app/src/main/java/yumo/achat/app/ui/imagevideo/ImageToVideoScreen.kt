@@ -22,6 +22,8 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -4646,7 +4648,7 @@ internal fun TopUpScreen(
                     (purchaseState != TopUpPurchaseState.Idle || checkoutState != TopUpCheckoutState.Idle)) {
                     TopUpPurchaseStatus(purchaseState, checkoutState)
                     StartChatButton(
-                        label = stringResource(R.string.top_up_try_again),
+                        label = stringResource(R.string.top_up_continue),
                         enabled = !purchaseOperationBusy && !isReconciling && (checkoutState is TopUpCheckoutState.Failed ||
                             checkoutState == TopUpCheckoutState.Cancelled || checkoutState == TopUpCheckoutState.UserCancelled ||
                             checkoutState == TopUpCheckoutState.TimedOut),
@@ -4810,6 +4812,9 @@ internal fun ThirdPartyCheckoutOverlay(
                 WebView(context).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.PAYMENT_REQUEST)) {
+                        WebSettingsCompat.setPaymentRequestEnabled(settings, true)
+                    }
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW

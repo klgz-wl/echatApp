@@ -69,6 +69,14 @@ internal fun PaymentChoiceActions(
         (officialSelected || officialPressed || officialHovered || officialFocused)
     val showBonus = dual && quote!!.bonusBps > 0 && primaryLabel == null
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        primaryLabel?.let { hint ->
+            if (hint == stringResource(R.string.top_up_check_payment_status)) {
+                TextButton(onClick = onPrimary, enabled = enabled, modifier = Modifier.testTag("payment-status-hint")) {
+                    Text(hint)
+                }
+            } else Text(hint, modifier = Modifier.testTag("payment-status-hint"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (reward != null) Text(
             stringResource(if (dual) R.string.payment_third_party_rewards else R.string.payment_official_rewards,
                 if (dual) reward.thirdPartyTotal else reward.officialTotal),
@@ -77,7 +85,7 @@ internal fun PaymentChoiceActions(
         if (dual) Text(stringResource(R.string.payment_official_rewards, reward!!.officialTotal),
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Box(Modifier.fillMaxWidth().padding(top = if (showBonus) 13.dp else 0.dp)) {
-            SlantedPaymentAction(primaryLabel ?: stringResource(R.string.top_up_continue), enabled, !officialActive,
+            SlantedPaymentAction(stringResource(R.string.top_up_continue), enabled, !officialActive,
                 primaryInteraction, Modifier.testTag("payment-primary")) {
                 officialSelected = false
                 onPrimary()

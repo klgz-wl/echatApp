@@ -220,6 +220,7 @@ androidComponents {
 }
 
 dependencies {
+    implementation("androidx.webkit:webkit:1.14.0")
     implementation(project(":core"))
     implementation(project(":integration:analytics-appsflyer"))
     implementation(libs.play.services.ads.identifier)

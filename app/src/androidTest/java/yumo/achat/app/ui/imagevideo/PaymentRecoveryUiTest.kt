@@ -70,7 +70,7 @@ class PaymentRecoveryUiTest {
                 }
             }
         }
-        compose.onNodeWithText(text(R.string.top_up_try_again)).assertIsEnabled().performClick()
+        compose.onNodeWithText(text(R.string.top_up_continue)).assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(original.key, retriedKey) }
     }
 
@@ -93,7 +93,7 @@ class PaymentRecoveryUiTest {
         compose.onNodeWithText(text(R.string.top_up_recovered_order), substring = true).assertIsDisplayed()
         compose.onNodeWithText("retired-product: USD 7.25", substring = true).assertIsDisplayed()
         compose.runOnIdle { assertEquals(0, retries) }
-        compose.onNodeWithText(text(R.string.top_up_try_again)).performClick()
+        compose.onNodeWithText(text(R.string.top_up_continue)).performClick()
         compose.runOnIdle { assertEquals(1, retries) }
         screenshot("payment-server-recovery.png")
     }
@@ -116,7 +116,7 @@ class PaymentRecoveryUiTest {
         }
         compose.onNodeWithText(text(R.string.top_up_payment_network_error)).assertIsDisplayed()
         compose.onNodeWithText("200").performClick()
-        compose.onNodeWithText(text(R.string.top_up_try_again)).performClick()
+        compose.onNodeWithText(text(R.string.top_up_continue)).performClick()
         compose.runOnIdle { assertEquals(0, selections); assertEquals(1, retries) }
         screenshot("payment-network-retry.png")
     }
@@ -151,7 +151,7 @@ class PaymentRecoveryUiTest {
                 onRetry={},onNavigationSelect={})
         } }
         compose.onNodeWithText(text(R.string.top_up_card_declined)).assertIsDisplayed()
-        compose.onNodeWithText(text(R.string.top_up_try_again)).performClick()
+        compose.onNodeWithText(text(R.string.top_up_continue)).performClick()
         compose.onNodeWithText(text(R.string.top_up_card_declined)).assertDoesNotExist()
         compose.onNodeWithText(text(R.string.top_up_payment_unconfirmed)).assertDoesNotExist()
         compose.onAllNodesWithText(text(R.string.top_up_preparing))[0].assertIsDisplayed()
@@ -181,9 +181,23 @@ class PaymentRecoveryUiTest {
             }
         }
         compose.onNodeWithText(text(R.string.top_up_payment_unconfirmed)).assertIsDisplayed()
-        compose.onNodeWithText(text(R.string.top_up_try_again)).performClick()
+        compose.onNodeWithText(text(R.string.top_up_continue)).performClick()
         compose.runOnIdle { assertEquals(restored.key, retriedKey) }
         screenshot("payment-restored-retry.png")
+    }
+
+    @Test fun checkoutOptsIntoGooglePayOnlyWhenProviderSupportsPaymentRequest() {
+        compose.setContent { AchatTheme {
+            ThirdPartyCheckoutOverlay(route=TopUpPurchaseState.ThirdPartyReady(record()),
+                onLoaded={_,_->},onError={_,_->},onClose={},onRetry={},onExpired={})
+        } }
+        onView(isAssignableFrom(WebView::class.java)).check { view, error ->
+            if(error!=null) throw error
+            val settings=(view as WebView).settings
+            assertEquals(true,settings.javaScriptEnabled)
+            if(androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.PAYMENT_REQUEST))
+                assertEquals(true,androidx.webkit.WebSettingsCompat.getPaymentRequestEnabled(settings))
+        }
     }
 
     @Test fun expiredCheckoutDoesNotCreateAWebView() {

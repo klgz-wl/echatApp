@@ -25,6 +25,19 @@ class PaymentChoiceActionsTest {
     @get:Rule val compose = createComposeRule()
     private val options = PaymentOptions(true,policyVersion=1,quoteId="quote",expiresAt="2099-01-01T00:00:00Z",
         bonusBps=2000,products=listOf(PaymentRewardQuote("coins",150,170,20,100,50)))
+    @Test fun prototypeLabelsStayFixedWhileStatusHintsRemainAboveButtons() {
+        val hint = mutableStateOf<String?>(null)
+        compose.setContent { MaterialTheme { PaymentChoiceActions(options,"coins",false,{}, {},primaryLabel=hint.value) } }
+        for (message in listOf("PREPARING...", "READY", "TRY AGAIN", "USE ANOTHER CARD", "CHECK PAYMENT STATUS", "PROCESSING…")) {
+            compose.runOnIdle { hint.value=message }
+            compose.onNodeWithTag("payment-primary").assertTextContains("CONTINUE").assertIsNotEnabled()
+            compose.onNodeWithTag("payment-official").assertTextContains("CONTINUE WITH IAP").assertIsNotEnabled()
+            compose.onNodeWithTag("payment-status-hint").assertTextEquals(message)
+            val statusBounds=compose.onNodeWithTag("payment-status-hint").fetchSemanticsNode().boundsInRoot
+            val buttonBounds=compose.onNodeWithTag("payment-primary").fetchSemanticsNode().boundsInRoot
+            org.junit.Assert.assertTrue(statusBounds.bottom <= buttonBounds.top)
+        }
+    }
     @Test fun quoteRewardsAndIndependentActionsAreVisible() {
         var third=0;var official=0
         compose.setContent { MaterialTheme { PaymentChoiceActions(options,"coins",true,{third++},{official++}) } }

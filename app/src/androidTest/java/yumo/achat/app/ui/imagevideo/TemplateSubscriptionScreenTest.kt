@@ -50,7 +50,8 @@ class TemplateSubscriptionScreenTest {
                 purchaseBusy = true, purchaseMessage = "Waiting for Google Play") }
         }
         compose.onNodeWithText("Waiting for Google Play").assertIsDisplayed()
-        compose.onNodeWithText("PROCESSING…").assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithText("PROCESSING…").assertIsDisplayed()
+        compose.onNodeWithText("CONTINUE").assertIsDisplayed().assertIsNotEnabled()
     }
     @Test fun useTemplateButtonContainsOnlyItsActionLabel() {
         var clicks = 0

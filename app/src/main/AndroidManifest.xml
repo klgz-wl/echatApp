@@ -8,6 +8,12 @@
     <!-- 保留页面竖屏显示，但不将竖屏能力作为设备安装条件。 -->
     <uses-feature android:name="android.hardware.screen.portrait" android:required="false" />
 
+    <queries>
+        <intent><action android:name="org.chromium.intent.action.PAY" /></intent>
+        <intent><action android:name="org.chromium.intent.action.IS_READY_TO_PAY" /></intent>
+        <intent><action android:name="org.chromium.intent.action.UPDATE_PAYMENT_DETAILS" /></intent>
+    </queries>
+
     <application
         android:name=".AchatApplication"
         android:allowBackup="false"
