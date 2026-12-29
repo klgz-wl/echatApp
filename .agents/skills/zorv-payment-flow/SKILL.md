@@ -4,6 +4,10 @@ description: Diagnose or change Zorv diamond checkout, Play purchase evidence, b
 ---
 # Diamond checkout confirmation
 
+## Subscription official-only boundary
+- User confirms membership subscriptions support official Google Play only. Render a single fixed CONTINUE action in both full and template subscription pages, even if stale/global payment options advertise third-party availability; never show a third-party bonus or non-renewing third-party terms. New subscription clicks dispatch the official callback, and SubscriptionViewModel always sends official with no third-party quote ID. Route pricing/renewal terms use the Play offer and do not request third-party options for new subscription presentation.
+- Preserve historical third-party records, receipt evidence, original-order status/resume paths and account guards; do not delete history or reinterpret an existing charge. Diamond/live recharge dual-channel behavior remains independent. Verify both subscription surfaces with third-party-advertising options, asserting no third-party action/bonus and only the official callback. Run branch payment gates before creating or installing artifacts.
+
 ## Fixed prototype labels (person/wl/third_payment_1225)
 - All purchase surfaces keep the prototype labels CONTINUE and CONTINUE WITH IAP. Treat primaryLabel as a status/action hint above the buttons, never as replacement purchase text. Keep existing quote eligibility, official/third-party dispatch, bonus snapshots, enabled/disabled states and order recovery unchanged. Expose a status-query hint as its own link above the buttons; other status hints are text. Fallback purchase controls without a catalog also keep CONTINUE.
 - Cover preparing, ready, retry, card recovery and status hints with fixed-label UI regression; full top-up, live recharge and membership share PaymentChoiceActions. Preserve original order/epoch/receipt guards. Build and emulator gates must run in this worktree; do not install or publish a main-worktree artifact.

@@ -24,7 +24,10 @@ class SubscriptionScreenTest {
         SubscriptionPlan("week", "WEEKLY", "$3.00"),
     )
 
-    @Test fun thirdPartyAndIapActionsKeepSelectedPlanAndQuotedRewards() {
+    @Test fun fullSubscriptionUsesOfficialOnlyDespiteThirdPartyOptions() = verifyOfficialOnly(false)
+    @Test fun templateSubscriptionUsesOfficialOnlyDespiteThirdPartyOptions() = verifyOfficialOnly(true)
+
+    private fun verifyOfficialOnly(template: Boolean) {
         var thirdParty: String? = null
         var official: String? = null
         val options = yumo.achat.core.payment.PaymentOptions(true, policyVersion = 2,
@@ -32,13 +35,18 @@ class SubscriptionScreenTest {
             products = plans.map { yumo.achat.core.payment.PaymentRewardQuote(it.id, 100, 120, 20, 100, 0, 30) })
         composeRule.setContent {
             AchatTheme { SubscriptionScreen(plans, false, null, {}, {}, { thirdParty = it },
-                paymentOptions = options, onSubscribeOfficial = { official = it }) }
+                templateEntry = template, paymentOptions = options, onSubscribeOfficial = { official = it }) }
         }
-        composeRule.onNodeWithText("CONTINUE WITH IAP").performScrollTo().performClick()
+        composeRule.onNodeWithText("CONTINUE WITH IAP").assertDoesNotExist()
+        composeRule.onNodeWithText("+20% Coins").assertDoesNotExist()
+        composeRule.onNodeWithText("You receive 120 diamonds").assertDoesNotExist()
+        if (!template) composeRule.onNodeWithText("CONTINUE").performScrollTo()
+        composeRule.onNodeWithText("CONTINUE").assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals("month", official); assertEquals(null, thirdParty) }
         composeRule.onNodeWithText("WEEKLY").performScrollTo().performClick()
-        composeRule.onNodeWithText("CONTINUE").performScrollTo().performClick()
-        composeRule.runOnIdle { assertEquals("week", thirdParty) }
+        if (!template) composeRule.onNodeWithText("CONTINUE").performScrollTo()
+        composeRule.onNodeWithText("CONTINUE").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals("week", official); assertEquals(null, thirdParty) }
     }
 
     @Test fun officialPreparationDoesNotPromiseThirdPartyBonus() {

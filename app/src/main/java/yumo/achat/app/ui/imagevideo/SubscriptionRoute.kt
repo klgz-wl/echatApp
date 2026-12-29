@@ -61,7 +61,6 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
             products = subscriptionProducts(repository.membershipCatalog().products)
             loading = false
             if (products.isNotEmpty()) {
-                viewModel.purchases.loadPaymentOptions(products.map { it.id })
                 try {
                     viewModel.purchases.queryProducts(products.map { it.officialProductId })
                 }
@@ -86,10 +85,8 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
             else -> R.string.subscription_days
         }, product.value)
         SubscriptionPlan(product.id, title,
-            if (payment.paymentOptions?.thirdPartyAvailable == true) formatStoreMoney(product.price, product.currency, locale)
-            else quote?.priceFormatted ?: formatStoreMoney(product.price, product.currency, locale),
-            if (payment.paymentOptions?.thirdPartyAvailable == true) resources.getString(R.string.subscription_non_renewing_duration, product.value)
-            else resources.getString(when (period) {
+            quote?.priceFormatted ?: formatStoreMoney(product.price, product.currency, locale),
+            resources.getString(when (period) {
                 "P1W" -> R.string.subscription_renews_weekly
                 "P1M" -> R.string.subscription_renews_monthly
                 "P3M" -> R.string.subscription_renews_quarterly
@@ -117,23 +114,13 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         SubscriptionPurchaseStage.Cancelled, SubscriptionPurchaseStage.Closing -> resources.getString(R.string.subscription_purchase_cancelled)
         else -> null
     }
-    fun purchasePlan(id: String, officialOnly: Boolean = false) {
-        val options = payment.paymentOptions
-        if (options != null && !options.validAt(System.currentTimeMillis())) {
-            viewModel.refreshOptions(products.map { it.id })
-            planToast?.cancel()
-            planToast = Toast.makeText(context, resources.getString(R.string.subscription_quote_updated), Toast.LENGTH_SHORT).also { it.show() }
-            return
-        }
+    fun purchasePlan(id: String) {
         val product = products.firstOrNull { it.id == id }
         val playProduct = product?.let { p -> payment.products.firstOrNull { it.id == p.officialProductId } }
         val offer = if (product != null && playProduct != null) subscriptionOfferForProduct(playProduct, product.value) else null
         val activity = context as? Activity
-        val useThirdParty = !officialOnly && options?.thirdPartyAvailable == true
-        if (product != null && (offer != null || useThirdParty) && activity != null) {
-            val preference = yumo.achat.core.payment.paymentPreferenceForOptions(options,product.id,officialOnly,System.currentTimeMillis())
-            viewModel.buy(activity, product.id, product.officialProductId, offer?.pricingPhases?.single()?.billingPeriod ?: (subscriptionBillingPeriod(product.value) ?: "P${product.value}D"), trigger, isVip,
-                preference, options?.quoteId.takeIf { preference != null })
+        if (product != null && offer != null && activity != null) {
+            viewModel.buy(activity, product.id, product.officialProductId, offer?.pricingPhases?.single()?.billingPeriod ?: (subscriptionBillingPeriod(product.value) ?: "P${product.value}D"), trigger, isVip)
         } else {
             val messageRes = if (product == null || offer == null) R.string.subscription_play_plan_unavailable
                 else R.string.subscription_purchase_retry_error
@@ -173,7 +160,7 @@ internal fun SubscriptionRoute(repository: AchatRepository, trigger: String, isV
         onResumePurchase = { (context as? Activity)?.let(viewModel::resume) },
         onSubscribe = { purchasePlan(it) },
         paymentOptions = payment.paymentOptions,
-        onSubscribeOfficial = { purchasePlan(it, officialOnly = true) })
+        onSubscribeOfficial = { purchasePlan(it) })
     if (web?.initialized?.openMode == "webview" && webIdentity != null) {
         ThirdPartyCheckoutOverlay(TopUpPurchaseState.ThirdPartyReady(web),
             onLoaded = { url, _ -> viewModel.purchases.recordThirdPartyEvent("page_loaded", url) },

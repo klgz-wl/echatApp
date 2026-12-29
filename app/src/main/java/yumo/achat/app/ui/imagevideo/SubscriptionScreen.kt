@@ -79,7 +79,7 @@ internal fun SubscriptionScreen(
                 when (action) {
                     yumo.achat.core.billing.SubscriptionCheckoutAction.Check -> onCheckPurchase()
                     yumo.achat.core.billing.SubscriptionCheckoutAction.Resume -> onResumePurchase()
-                    else -> selected?.let { onSubscribe(it.id) }
+                    else -> selected?.let { onSubscribeOfficial(it.id) }
                 }
             },
             onOfficial = { selected?.let { onSubscribeOfficial(it.id) } },
@@ -88,8 +88,7 @@ internal fun SubscriptionScreen(
                 yumo.achat.core.billing.SubscriptionCheckoutAction.Resume -> stringResource(R.string.subscription_resume_checkout)
                 yumo.achat.core.billing.SubscriptionCheckoutAction.Unavailable -> stringResource(R.string.subscription_plan_unavailable_action)
                 else -> null
-            }, allowThirdParty = action == yumo.achat.core.billing.SubscriptionCheckoutAction.Buy &&
-                !(checkoutState?.activePaymentMethod == "official" && (purchaseBusy || checkoutState.hasUnresolvedOrder)))
+            }, allowThirdParty = false)
     }
     val body: @Composable ColumnScope.() -> Unit = {
         if (!templateEntry) {
